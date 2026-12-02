@@ -10,6 +10,8 @@ struct AppsView: View {
     @State private var showImporter = false
     @State private var showInstallTip = false
     @State private var isLoading = false
+    @State private var hasLoaded = false
+    @State private var loadToken = 0
     @State private var installProgress: Double? = nil
 
     private var filtered: [AppInfo] {
@@ -58,10 +60,11 @@ struct AppsView: View {
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
-                        load()
+                        load() // 手动刷新：即使已加载过也重新读取
                     } label: {
                         Label("刷新", systemImage: "arrow.clockwise")
                     }
+                    .disabled(isLoading)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button {
@@ -69,9 +72,15 @@ struct AppsView: View {
                     } label: {
                         Label("安装", systemImage: "square.and.arrow.down")
                     }
+                    .disabled(installProgress != nil)
                 }
             }
-            .task { load() }
+            // 只在首次出现时加载；切换 tab 回来用缓存，不再重跑 ADB 命令。
+            .task {
+                guard !hasLoaded else { return }
+                hasLoaded = true
+                load()
+            }
             .confirmationDialog(
                 Text(selected?.packageName ?? ""),
                 isPresented: Binding(
@@ -200,12 +209,25 @@ struct AppsView: View {
 
     private func load() {
         guard model.ensureConnected() else { return }
+        // 上一次请求还没回来时不重复发起，避免多条 shell 命令挤在一起。
+        guard !isLoading else { return }
         isLoading = true
+        loadToken += 1
+        let token = loadToken
         model.device.listPackages(system: showSystem) { result in
             DispatchQueue.main.async {
+                guard token == self.loadToken else { return } // 丢弃过期结果
                 isLoading = false
                 switch result {
-                case .success(let list): apps = list
+                case .success(let list):
+                    apps = list // 包名列表立刻显示
+                    // 中文名改为后台补充，失败或超时都不影响列表与安装操作。
+                    model.device.resolveAppLabels(for: list) { updated in
+                        DispatchQueue.main.async {
+                            guard token == self.loadToken else { return }
+                            apps = updated
+                        }
+                    }
                 case .failure(let error): model.notify(error.localizedDescription)
                 }
             }

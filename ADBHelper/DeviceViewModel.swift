@@ -48,6 +48,10 @@ final class DeviceViewModel: ObservableObject {
     ]
 
     func ensureConnected() -> Bool {
+        if isConnecting {
+            notify("正在连接设备，请稍候再操作")
+            return false
+        }
         if isConnected { return true }
         notify("请先连接设备")
         return false

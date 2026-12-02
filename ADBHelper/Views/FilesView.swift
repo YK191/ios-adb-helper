@@ -10,6 +10,7 @@ struct FilesView: View {
     @State private var showUploadTip = false
     @State private var isLoading = false
     @State private var isDownloading = false
+    @State private var loadToken = 0
 
     private let shortcuts = ["/sdcard", "/sdcard/Download", "/sdcard/DCIM", "/"]
 
@@ -208,9 +209,13 @@ struct FilesView: View {
 
     private func load() {
         guard model.ensureConnected() else { return }
+        guard !isLoading else { return }
         isLoading = true
+        loadToken += 1
+        let token = loadToken
         model.device.listFiles(path: path) { result in
             DispatchQueue.main.async {
+                guard token == self.loadToken else { return }
                 isLoading = false
                 switch result {
                 case .success(let list): files = list

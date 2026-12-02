@@ -619,37 +619,45 @@ final class AdbDevice: ObservableObject {
     func listPackages(system: Bool, completion: @escaping (Result<[AppInfo], Error>) -> Void) {
         perform({
             let flag = system ? "-s" : "-3"
+            // 只做这一条轻量命令，列表立刻能出来。中文名交给 resolveAppLabels
+            // 异步补，避免几秒到几十秒的 pm dump 把后续安装/操作全堵在队列里。
             let text = try self.shellText("pm list packages \(flag)")
-            var apps = text.split(whereSeparator: { $0.isNewline }).compactMap { line -> AppInfo? in
+            return text.split(whereSeparator: { $0.isNewline }).compactMap { line -> AppInfo? in
                 let value = String(line).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard value.hasPrefix("package:") else { return nil }
                 return AppInfo(packageName: String(value.dropFirst("package:".count)), label: nil)
             }
-            // Resolve Chinese labels in one batched shell command so the list
-            // stays fast. nonLocalizedLabel holds the localized app name.
-            if !apps.isEmpty {
-                let packages = apps.map(\.packageName).joined(separator: " ")
-                let labelText = try? self.shellText(
-                    "for p in \(packages); do L=$(pm dump $p 2>/dev/null | grep -m1 'nonLocalizedLabel=' | sed 's/.*nonLocalizedLabel=//'); echo \"$p|$L\"; done",
-                    timeout: 90
-                )
-                var labels: [String: String] = [:]
-                labelText?.split(whereSeparator: { $0.isNewline }).forEach { line in
-                    let parts = String(line).split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
-                    guard parts.count == 2 else { return }
-                    let name = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !name.isEmpty, name != "null", !name.hasPrefix("0x") {
-                        labels[String(parts[0])] = name
-                    }
-                }
-                apps = apps.map { app in
-                    var copy = app
-                    copy.label = labels[app.packageName]
-                    return copy
+        }, completion: completion)
+    }
+
+    /// 后台批量解析应用中文名，失败不影响已显示的包名列表。
+    /// 延迟提交到队列：如果用户紧接着点安装/切目录，这些操作会先入队，
+    /// 不会被这条慢查询（几十个 pm dump）堵在后面导致超时报错。
+    func resolveAppLabels(for apps: [AppInfo], completion: @escaping ([AppInfo]) -> Void) {
+        guard !apps.isEmpty else { completion(apps); return }
+        let packages = apps.map(\.packageName).joined(separator: " ")
+        queue.asyncAfter(deadline: .now() + 1.5) {
+            guard self.socket.isOpen else { return }
+            let labelText = try? self.shellText(
+                "for p in \(packages); do L=$(pm dump $p 2>/dev/null | grep -m1 'nonLocalizedLabel=' | sed 's/.*nonLocalizedLabel=//'); echo \"$p|$L\"; done",
+                timeout: 35
+            )
+            var labels: [String: String] = [:]
+            labelText?.split(whereSeparator: { $0.isNewline }).forEach { line in
+                let parts = String(line).split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
+                guard parts.count == 2 else { return }
+                let name = String(parts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty, name != "null", !name.hasPrefix("0x") {
+                    labels[String(parts[0])] = name
                 }
             }
-            return apps
-        }, completion: completion)
+            let updated = apps.map { app -> AppInfo in
+                var copy = app
+                copy.label = labels[app.packageName]
+                return copy
+            }
+            DispatchQueue.main.async { completion(updated) }
+        }
     }
 
     func appAction(_ action: String, package: String, completion: @escaping (Result<String, Error>) -> Void) {
