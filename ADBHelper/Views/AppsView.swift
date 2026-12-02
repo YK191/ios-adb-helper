@@ -187,18 +187,10 @@ struct AppsView: View {
             }
             .frame(width: 38, height: 38)
 
-            VStack(alignment: .leading, spacing: 3) {
-                Text(app.packageName)
-                    .font(.footlineWeight())
-                    .textSelection(.enabled)
-                    .lineLimit(1)
-                if let label = app.label, !label.isEmpty {
-                    Text(label)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-            }
+            Text(app.packageName)
+                .font(.footlineWeight())
+                .textSelection(.enabled)
+                .lineLimit(1)
             Spacer(minLength: 0)
             Image(systemName: "chevron.right")
                 .font(.caption.weight(.semibold))
@@ -220,14 +212,7 @@ struct AppsView: View {
                 isLoading = false
                 switch result {
                 case .success(let list):
-                    apps = list // 包名列表立刻显示
-                    // 中文名改为后台补充，失败或超时都不影响列表与安装操作。
-                    model.device.resolveAppLabels(for: list) { updated in
-                        DispatchQueue.main.async {
-                            guard token == self.loadToken else { return }
-                            apps = updated
-                        }
-                    }
+                    apps = list
                 case .failure(let error): model.notify(error.localizedDescription)
                 }
             }

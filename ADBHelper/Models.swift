@@ -13,7 +13,6 @@ struct RemoteFile: Identifiable, Hashable {
 
 struct AppInfo: Identifiable, Hashable {
     let packageName: String
-    var label: String?
     var id: String { packageName }
 }
 

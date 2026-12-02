@@ -249,8 +249,7 @@ def apps():
         d.rounded_rectangle((16, y, 374, y + 82), radius=16, fill=(255, 255, 255), outline=BORDER)
         d.rounded_rectangle((30, y + 16, 66, y + 52), radius=12, fill=color)
         text(d, (48, y + 26), name[:1], 18, (255, 255, 255), True, "mm")
-        text(d, (80, y + 22), name, 13, TEXT, True)
-        text(d, (80, y + 44), pkg, 10, SUB)
+        text(d, (80, y + 34), pkg, 11, TEXT, True)
         d.rounded_rectangle((330, y + 26, 360, y + 52), radius=11, fill=(231, 249, 245))
         text(d, (345, y + 39), "⋯", 14, MINT, False, "mm")
         y += 94
@@ -298,7 +297,7 @@ def settings():
     text(d, (104, 136), "ADB 助手 for iOS", 16, TEXT, True)
     text(d, (104, 160), "通过 Wi-Fi 管理你的 Android 设备", 10, SUB)
     d.line((30, 208, 360, 208), fill=BORDER, width=1)
-    rows = [("版本", "1.1.9"), ("授权方式", "RSA 2048 · 需手机确认"), ("快捷命令", "自定义")]
+    rows = [("版本", "1.2.0"), ("授权方式", "RSA 2048 · 需手机确认"), ("快捷命令", "自定义")]
     y = 220
     for k, v in rows:
         text(d, (32, y), k, 11, SUB)
