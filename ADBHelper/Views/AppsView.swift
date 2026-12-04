@@ -106,6 +106,7 @@ struct AppsView: View {
                 DocumentPicker { url in
                     showImporter = false
                     model.notify("已选择 \(url.lastPathComponent)")
+                    guard model.ensureConnected() else { return }
                     let didAccess = url.startAccessingSecurityScopedResource()
                     installProgress = 0
                     model.device.installApk(from: url, progress: { value in

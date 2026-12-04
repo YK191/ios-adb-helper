@@ -35,7 +35,7 @@ private final class SyncChannel {
             arg1: stream.remoteId,
             payload: payload
         )
-        let reply = try device.takePacket(forLocalId: stream.localId)
+        let reply = try device.takePacket(for: stream)
         guard reply.command == AdbCommand.okay else {
             throw AdbError.device(String(decoding: reply.payload, as: UTF8.self))
         }
@@ -67,7 +67,7 @@ private final class SyncChannel {
                 }
             }
 
-            let packet = try device.takePacket(forLocalId: stream.localId)
+            let packet = try device.takePacket(for: stream)
             if packet.command == AdbCommand.wrte {
                 try device.socket.sendPacket(
                     command: AdbCommand.okay,
@@ -197,28 +197,62 @@ final class AdbDevice: ObservableObject {
         guard socket.isOpen else { throw AdbError.connection("请先连接设备") }
     }
 
-    /// Read a packet, ignoring any packet that belongs to another stream.
-    /// Packets from other streams are kept for their own readers instead of
-    /// being mistaken for an OPEN reply (a common cause of "无法打开服务").
-    fileprivate func takePacket(forLocalId localId: UInt32? = nil) throws -> AdbPacket {
+    /// Read the next packet belonging to `stream`.
+    ///
+    /// ADB packets identify a stream with TWO ids: arg0/arg1 are (remote,local)
+    /// in one direction and (local,remote) in the other. Matching only one id
+    /// is ambiguous — a stale packet from an earlier stream can share an id
+    /// with a new stream, which used to surface as "无法打开服务" or a failed
+    /// save when several operations were triggered quickly. Require both ids.
+    fileprivate func takePacket(for stream: AdbStream) throws -> AdbPacket {
+        let localId = stream.localId
+        let remoteId = stream.remoteId
+        let belongs: (AdbPacket) -> Bool = { p in
+            // 正常情况两个 id 都要对上；个别 ROM 的 OKAY 只填一个 id，
+            // 另一个为 0，这种情况也接受，但 0 不会和真实流 id 冲突。
+            if (p.arg1 == localId && p.arg0 == remoteId) ||
+               (p.arg0 == localId && p.arg1 == remoteId) { return true }
+            return (p.arg1 == localId && p.arg0 == 0) ||
+                   (p.arg0 == localId && p.arg1 == 0)
+        }
         while true {
-            if !pendingPackets.isEmpty {
-                if let wanted = localId {
-                    if let index = pendingPackets.firstIndex(where: {
-                        $0.arg1 == wanted || $0.arg0 == wanted
-                    }) {
-                        return pendingPackets.remove(at: index)
-                    }
-                } else {
-                    return pendingPackets.removeFirst()
-                }
+            if let index = pendingPackets.firstIndex(where: belongs) {
+                return pendingPackets.remove(at: index)
             }
             let packet = try socket.readPacket()
-            if let wanted = localId, packet.arg1 != wanted, packet.arg0 != wanted {
-                pendingPackets.append(packet)
-                continue
+            if belongs(packet) { return packet }
+            // 不属于当前流：留着给它的读线程，绝不误当成当前流的响应。
+            pendingPackets.append(packet)
+        }
+    }
+
+    /// Read the reply to an OPEN request. At this point the remote id is not
+    /// known yet, and replies are OKAY/FAIL — require the command to match so
+    /// a stray WRTE/CLSE from an old stream can never be mistaken for a reply.
+    private func takeOpenReply(localId: UInt32) throws -> AdbPacket {
+        let isReply: (AdbPacket) -> Bool = { p in
+            (p.command == AdbCommand.okay || p.command == AdbCommand.fail) &&
+            (p.arg1 == localId || p.arg0 == localId)
+        }
+        while true {
+            if let index = pendingPackets.firstIndex(where: isReply) {
+                return pendingPackets.remove(at: index)
             }
-            return packet
+            let packet = try socket.readPacket()
+            if isReply(packet) { return packet }
+            pendingPackets.append(packet)
+        }
+    }
+
+    /// 丢弃某个通道残留的包（连接中断/超时后调用），防止旧包污染后续命令。
+    private func discardPackets(for stream: AdbStream) {
+        let localId = stream.localId
+        let remoteId = stream.remoteId
+        pendingPackets.removeAll { p in
+            (p.arg1 == localId && p.arg0 == remoteId) ||
+            (p.arg0 == localId && p.arg1 == remoteId) ||
+            (p.arg1 == localId && p.arg0 == 0) ||
+            (p.arg0 == localId && p.arg1 == 0)
         }
     }
 
@@ -236,7 +270,7 @@ final class AdbDevice: ObservableObject {
             arg1: 0,
             payload: Data((service + "\0").utf8)
         )
-        let reply = try takePacket(forLocalId: localId)
+        let reply = try takeOpenReply(localId: localId)
         if reply.command == AdbCommand.fail {
             throw AdbError.device(String(decoding: reply.payload, as: UTF8.self))
         }
@@ -260,12 +294,12 @@ final class AdbDevice: ObservableObject {
         try? socket.sendPacket(command: AdbCommand.clse, arg0: stream.localId, arg1: stream.remoteId)
         socket.setReadTimeout(2)
         for _ in 0..<3 {
-            guard let packet = try? takePacket(forLocalId: stream.localId) else { break }
+            guard let packet = try? takePacket(for: stream) else { break }
             if packet.command == AdbCommand.clse { break }
-            pendingPackets.insert(packet, at: 0)
-            break
         }
         socket.setReadTimeout(30)
+        // 通道已关闭，缓存里属于它的包一律丢弃。
+        discardPackets(for: stream)
     }
 
     private func serviceData(_ service: String, command: String, timeout: Double = 30) throws -> Data {
@@ -276,12 +310,14 @@ final class AdbDevice: ObservableObject {
         defer {
             if !closed {
                 try? socket.sendPacket(command: AdbCommand.clse, arg0: stream.localId, arg1: stream.remoteId)
+                // 异常/超时退出时，丢弃这条流的残留包，避免下一次命令读到旧数据。
+                discardPackets(for: stream)
             }
         }
 
         var output = Data()
         while true {
-            let packet = try takePacket(forLocalId: stream.localId)
+            let packet = try takePacket(for: stream)
             if packet.command == AdbCommand.wrte {
                 output.append(packet.payload)
                 try socket.sendPacket(
@@ -563,7 +599,7 @@ final class AdbDevice: ObservableObject {
     /// 从指定通道读一块数据；通道关闭或读超时会抛出，调用方据此判断。
     private func readStreamChunk(_ stream: AdbStream) throws -> Data {
         while true {
-            let packet = try takePacket(forLocalId: stream.localId)
+            let packet = try takePacket(for: stream)
             if packet.command == AdbCommand.wrte {
                 try? socket.sendPacket(
                     command: AdbCommand.okay,
@@ -599,10 +635,11 @@ final class AdbDevice: ObservableObject {
         // 清掉这条通道上残留的包，避免污染后续命令的读取。
         socket.setReadTimeout(1)
         for _ in 0..<8 {
-            guard let packet = try? takePacket(forLocalId: stream.localId) else { break }
+            guard let packet = try? takePacket(for: stream) else { break }
             if packet.command == AdbCommand.clse { break }
         }
         socket.setReadTimeout(30)
+        discardPackets(for: stream)
     }
 
     private static func byteCount(_ text: String) -> Int {
