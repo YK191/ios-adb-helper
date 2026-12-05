@@ -7,7 +7,10 @@ import SwiftUI
 /// - `adb logcat -d`              → `logcat -d`（本质就是设备端命令）
 /// - `adb push / install / devices` 等电脑端命令 → 给出明确提示，不执行
 enum ShellCommandSanitizer {
-    static func sanitize(_ raw: String) -> Result<String, String> {
+    /// 转换失败时的用户提示（遵循 Error 以配合 Result）。
+    struct Hint: Error { let message: String }
+
+    static func sanitize(_ raw: String) -> Result<String, Hint> {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let tokens = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         guard let first = tokens.first, first.lowercased() == "adb" else {
@@ -21,7 +24,7 @@ enum ShellCommandSanitizer {
         while let flag = rest.first?.lowercased(), flag.hasPrefix("-") {
             if flagsWithArg.contains(flag) {
                 guard rest.count >= 2 else {
-                    return .failure("「\(text)」缺少 adb 选项的参数")
+                    return .failure(Hint(message: "「\(text)」缺少 adb 选项的参数"))
                 }
                 rest.removeFirst(2)
             } else {
@@ -30,14 +33,14 @@ enum ShellCommandSanitizer {
         }
 
         guard let sub = rest.first?.lowercased() else {
-            return .failure("「\(text)」没有子命令，请直接输入设备端命令")
+            return .failure(Hint(message: "「\(text)」没有子命令，请直接输入设备端命令"))
         }
         let remainder = rest.dropFirst().joined(separator: " ")
 
         if sub == "shell" {
             let cmd = remainder.trimmingCharacters(in: .whitespaces)
             guard !cmd.isEmpty else {
-                return .failure("「\(text)」只有 adb shell，没有具体命令")
+                return .failure(Hint(message: "「\(text)」只有 adb shell，没有具体命令"))
             }
             return .success(cmd)
         }
@@ -45,7 +48,7 @@ enum ShellCommandSanitizer {
         if ["logcat", "bugreport"].contains(sub) {
             return .success(sub + (remainder.isEmpty ? "" : " ") + remainder)
         }
-        return .failure("「adb \(sub)」是电脑端的 adb 工具命令，无法在设备 shell 里执行。设备端命令请去掉「adb shell 」前缀后输入，例如「input keyevent 3」。")
+        return .failure(Hint(message: "「adb \(sub)」是电脑端的 adb 工具命令，无法在设备 shell 里执行。设备端命令请去掉「adb shell 」前缀后输入，例如「input keyevent 3」。"))
     }
 }
 
