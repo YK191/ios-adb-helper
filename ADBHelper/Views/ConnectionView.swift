@@ -96,8 +96,8 @@ struct ConnectionView: View {
                     connectionCard
 
                     if model.isConnected {
-                        infoCard
                         controlsCard
+                        infoCard
                     }
 
                     if !model.history.isEmpty {

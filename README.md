@@ -70,7 +70,7 @@ xcodebuild -project ADBHelper.xcodeproj -scheme ADBHelper \
 
 ## 一些实现说明
 
-- **截图**走 `exec-out screencap -p`，PNG 数据直接流回 iPhone，不会在被控设备写文件。
+- **截图**优先走 `exec-out screencap -p` 直传；不支持直传的设备自动回退为「设备端落盘 → file sync 拉取 → 立即删除」，与文件下载同一传输通道。
 - **录像**用系统自带的 `screenrecord`：跑在一个常开的 adb shell 通道里（`exec screenrecord`），停止时发送 `SIGINT`，让它把 MP4 的 moov 写完再退出，然后通过 sync 协议拉回本机。默认分辨率启动失败会自动降级到 `--size 1280x720`，临时目录不可写会退到 `/sdcard`；拉取完成后**立即删除设备端文件**，下次连接还会清理历史残留。
 - 录像**不含声音**，系统限制单段最长约 180 秒；停止后自动存相册，相册权限被拒时保留在「文件」App。
 - **文件下载**拉回后存进 App 文档目录，该目录在「文件 App → 我的 iPhone → ADB 助手」中可见，可直接查看和管理。
