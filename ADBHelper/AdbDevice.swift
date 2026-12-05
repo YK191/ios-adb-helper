@@ -94,10 +94,22 @@ final class AdbDevice: ObservableObject {
     private var pendingPackets: [AdbPacket] = []
     /// 录像专用通道：必须一直开着，screenrecord 才不会因为 SIGHUP 被杀。
     private var recordingStream: AdbStream?
+    /// 当前正在执行的前台命令（终端 Ctrl+C 用）。主队列被长命令阻塞时，
+    /// 停止操作要从独立连接进行，所以这些状态用独立的锁保护。
+    private let stateLock = NSLock()
+    private var activeCommandText: String?
+    private var lastHost: String = ""
+    private var lastPort: UInt16 = 0
+    /// 控制通道队列：跑独立的临时 ADB 连接，与主队列互不干扰。
+    private let controlQueue = DispatchQueue(label: "com.adbhelper.control", qos: .userInitiated)
 
     // MARK: - Connection
 
     func connect(host: String, port: UInt16, completion: @escaping (Result<String, Error>) -> Void) {
+        stateLock.lock()
+        lastHost = host
+        lastPort = port
+        stateLock.unlock()
         queue.async {
             do {
                 let banner = try self.connectSync(host: host, port: port)
@@ -120,6 +132,24 @@ final class AdbDevice: ObservableObject {
     }
 
     func disconnect() {
+        // 退出/断开前，若终端里还有前台命令在跑（如 logcat 抓取），
+        // 用独立连接把它终止，避免设备端进程残留。
+        stateLock.lock()
+        let command = activeCommandText
+        let host = lastHost
+        let port = lastPort
+        stateLock.unlock()
+        if let command, !command.isEmpty, !host.isEmpty, port != 0,
+           let kill = Self.killCommand(for: command) {
+            controlQueue.async {
+                let killer = AdbDevice()
+                killer.connect(host: host, port: port) { result in
+                    if case .success = result {
+                        killer.shell(kill) { _ in killer.disconnect() }
+                    }
+                }
+            }
+        }
         queue.async {
             self.recordingStream = nil
             self.socket.close()
@@ -343,8 +373,66 @@ final class AdbDevice: ObservableObject {
     }
 
     private func shellText(_ command: String, timeout: Double = 30) throws -> String {
+        stateLock.lock()
+        activeCommandText = command
+        stateLock.unlock()
+        defer {
+            stateLock.lock()
+            activeCommandText = nil
+            stateLock.unlock()
+        }
         let data = try serviceData("shell", command: command, timeout: timeout)
         return String(decoding: data, as: UTF8.self)
+    }
+
+    /// 终端的 Ctrl+C：主连接正被长命令占用，通过独立临时连接向设备发
+    /// pkill（先精确进程名，再整条命令行正则）终止它。
+    func stopActiveCommand(completion: @escaping (String) -> Void) {
+        stateLock.lock()
+        let command = activeCommandText
+        let host = lastHost
+        let port = lastPort
+        stateLock.unlock()
+
+        guard let command, !command.isEmpty, !host.isEmpty, port != 0 else {
+            DispatchQueue.main.async { completion("当前没有正在执行的命令") }
+            return
+        }
+        guard let kill = Self.killCommand(for: command) else {
+            DispatchQueue.main.async { completion("无法识别要停止的命令进程") }
+            return
+        }
+
+        controlQueue.async {
+            let killer = AdbDevice()
+            killer.connect(host: host, port: port) { result in
+                switch result {
+                case .failure(let error):
+                    DispatchQueue.main.async { completion("停止失败：\(error.localizedDescription)") }
+                case .success:
+                    killer.shell(kill) { _ in
+                        DispatchQueue.main.async {
+                            killer.disconnect()
+                            completion("已发送 Ctrl+C 停止信号，正在终止「\(command)」")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 构造终止命令：pkill 精确匹配进程名 + 整条命令行（正则转义）。
+    static func killCommand(for commandText: String) -> String? {
+        var text = commandText
+        if case .success(let s) = ShellCommandSanitizer.sanitize(commandText) { text = s }
+        let tokens = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard let first = tokens.first else { return nil }
+        let name = (first as NSString).lastPathComponent
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+        guard !name.isEmpty, name.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        var escaped = NSRegularExpression.escapedPattern(for: text)
+        escaped = escaped.replacingOccurrences(of: "'", with: "'\\''")
+        return "pkill -INT -x \(name); pkill -INT -f '\(escaped)'"
     }
 
     // MARK: - Public commands

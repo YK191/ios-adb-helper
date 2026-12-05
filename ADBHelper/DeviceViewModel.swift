@@ -199,6 +199,11 @@ final class DeviceViewModel: ObservableObject {
         }
     }
 
+    /// 终端的 Ctrl+C：通过独立连接终止设备上正在运行的前台命令。
+    func stopActiveCommand(completion: @escaping (String) -> Void) {
+        device.stopActiveCommand(completion: completion)
+    }
+
     func saveQuickCommands() {
         if let data = try? JSONEncoder().encode(quickCommands) {
             defaults.set(data, forKey: "adb.quick")

@@ -10,6 +10,7 @@ struct ShellView: View {
         )
     ]
     @State private var commandHistory: [String] = []
+    @State private var pendingCommands = 0
     @State private var showQuick = false
 
     private enum OutputKind: Equatable {
@@ -60,6 +61,22 @@ struct ShellView: View {
                     HStack(spacing: 8) {
                         toolButton("zap", "快捷命令") { showQuick = true }
                         toolButton("trash", "清空") { lines = [] }
+                        Button {
+                            model.stopActiveCommand { message in model.notify(message) }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "stop.fill")
+                                Text("Ctrl+C")
+                            }
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(AppTheme.danger)
+                            .padding(.vertical, 8)
+                            .padding(.horizontal, 12)
+                            .background(AppTheme.danger.opacity(0.12), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(pendingCommands == 0 || !model.isConnected)
+                        .opacity(pendingCommands == 0 ? 0.45 : 1)
                         if !commandHistory.isEmpty {
                             Menu {
                                 ForEach(Array(commandHistory.suffix(12)), id: \.self) { item in
@@ -238,8 +255,10 @@ struct ShellView: View {
         }
         commit(text)
         lines.append(OutputLine(text: "$ \(text)\n", kind: .command))
+        pendingCommands += 1
         model.device.shell(sanitized) { result in
             DispatchQueue.main.async {
+                pendingCommands = max(0, pendingCommands - 1)
                 switch result {
                 case .success(let value):
                     lines.append(OutputLine(text: value.isEmpty ? "(无输出)\n" : value, kind: .result))
