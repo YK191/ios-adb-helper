@@ -185,8 +185,8 @@ final class DeviceViewModel: ObservableObject {
         let sanitized: String
         switch ShellCommandSanitizer.sanitize(command) {
         case .success(let cmd): sanitized = cmd
-        case .failure(let message):
-            notify(message)
+        case .failure(let hint):
+            notify(hint.message)
             return
         }
         device.shell(sanitized) { [weak self] result in

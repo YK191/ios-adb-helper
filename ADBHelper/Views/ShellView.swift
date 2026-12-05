@@ -231,9 +231,9 @@ struct ShellView: View {
         let sanitized: String
         switch ShellCommandSanitizer.sanitize(text) {
         case .success(let cmd): sanitized = cmd
-        case .failure(let message):
+        case .failure(let hint):
             commit(text)
-            lines.append(OutputLine(text: "\(message)\n", kind: .error))
+            lines.append(OutputLine(text: "\(hint.message)\n", kind: .error))
             return
         }
         commit(text)
