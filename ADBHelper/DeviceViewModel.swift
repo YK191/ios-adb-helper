@@ -1,6 +1,54 @@
 import Foundation
 import SwiftUI
 
+/// 把从电脑教程复制来的 `adb ...` 命令转换成设备端可执行的 shell 命令。
+/// - `adb shell input keyevent 3` → `input keyevent 3`
+/// - `adb -s XXX shell ls`        → `ls`
+/// - `adb logcat -d`              → `logcat -d`（本质就是设备端命令）
+/// - `adb push / install / devices` 等电脑端命令 → 给出明确提示，不执行
+enum ShellCommandSanitizer {
+    static func sanitize(_ raw: String) -> Result<String, String> {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let tokens = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard let first = tokens.first, first.lowercased() == "adb" else {
+            return .success(text)
+        }
+
+        // 跳过 adb 的全局选项：-s <serial> -t <id> -H <host> -P <port> -L <socket>
+        // 以及不带参数的 -d -e。
+        var rest = Array(tokens.dropFirst())
+        let flagsWithArg: Set<String> = ["-s", "-t", "-h", "-p", "-l"]
+        while let flag = rest.first?.lowercased(), flag.hasPrefix("-") {
+            if flagsWithArg.contains(flag) {
+                guard rest.count >= 2 else {
+                    return .failure("「\(text)」缺少 adb 选项的参数")
+                }
+                rest.removeFirst(2)
+            } else {
+                rest.removeFirst()
+            }
+        }
+
+        guard let sub = rest.first?.lowercased() else {
+            return .failure("「\(text)」没有子命令，请直接输入设备端命令")
+        }
+        let remainder = rest.dropFirst().joined(separator: " ")
+
+        if sub == "shell" {
+            let cmd = remainder.trimmingCharacters(in: .whitespaces)
+            guard !cmd.isEmpty else {
+                return .failure("「\(text)」只有 adb shell，没有具体命令")
+            }
+            return .success(cmd)
+        }
+        // 这些子命令在 adb 里就是转发到设备执行的，直接透传。
+        if ["logcat", "bugreport"].contains(sub) {
+            return .success(sub + (remainder.isEmpty ? "" : " ") + remainder)
+        }
+        return .failure("「adb \(sub)」是电脑端的 adb 工具命令，无法在设备 shell 里执行。设备端命令请去掉「adb shell 」前缀后输入，例如「input keyevent 3」。")
+    }
+}
+
 final class DeviceViewModel: ObservableObject {
     let device = AdbDevice()
 
@@ -131,7 +179,14 @@ final class DeviceViewModel: ObservableObject {
 
     func run(_ command: String, success: String = "命令已执行") {
         guard ensureConnected() else { return }
-        device.shell(command) { [weak self] result in
+        let sanitized: String
+        switch ShellCommandSanitizer.sanitize(command) {
+        case .success(let cmd): sanitized = cmd
+        case .failure(let message):
+            notify(message)
+            return
+        }
+        device.shell(sanitized) { [weak self] result in
             DispatchQueue.main.async {
                 switch result {
                 case .success: self?.notify(success)

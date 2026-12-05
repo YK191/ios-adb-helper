@@ -227,13 +227,18 @@ struct ShellView: View {
     private func execute() {
         let text = command.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, model.ensureConnected() else { return }
-        commandHistory.append(text)
-        if commandHistory.count > 50 { commandHistory.removeFirst() }
-        command = ""
-        // Remove the initial hint once the user runs a command.
-        lines.removeAll { $0.kind == .hint }
+        // 粘贴的 `adb shell xxx` 自动去掉前缀；电脑端命令给出提示。
+        let sanitized: String
+        switch ShellCommandSanitizer.sanitize(text) {
+        case .success(let cmd): sanitized = cmd
+        case .failure(let message):
+            commit(text)
+            lines.append(OutputLine(text: "\(message)\n", kind: .error))
+            return
+        }
+        commit(text)
         lines.append(OutputLine(text: "$ \(text)\n", kind: .command))
-        model.device.shell(text) { result in
+        model.device.shell(sanitized) { result in
             DispatchQueue.main.async {
                 switch result {
                 case .success(let value):
@@ -243,5 +248,13 @@ struct ShellView: View {
                 }
             }
         }
+    }
+
+    /// 记录历史并清空输入框（显示用原始输入，实际执行转换后的命令）。
+    private func commit(_ text: String) {
+        commandHistory.append(text)
+        if commandHistory.count > 50 { commandHistory.removeFirst() }
+        command = ""
+        lines.removeAll { $0.kind == .hint }
     }
 }
