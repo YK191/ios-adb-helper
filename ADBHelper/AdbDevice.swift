@@ -419,50 +419,39 @@ final class AdbDevice: ObservableObject {
     func screenshot(completion: @escaping (Result<Data, Error>) -> Void) {
         perform({
             let png = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-            var lastDetail = ""
+            var details: [String] = []
 
-            // 路径 1：exec-out 直传，最快且二进制安全，多数设备可用。
-            if let raw = try? self.serviceData("exec-out", command: "screencap -p", timeout: 40), raw.starts(with: png) {
-                return raw
+            // 路径 1：exec-out 直传。二进制安全、最快，支持 exec-out 的设备走这里。
+            do {
+                let raw = try self.serviceData("exec-out", command: "screencap -p", timeout: 20)
+                if raw.starts(with: png) { return raw }
+                details.append("exec-out 返回 \(raw.count) 字节（首字节 \(Self.hexPrefix(raw))）")
+            } catch {
+                details.append("exec-out：\(error.localizedDescription)")
             }
 
-            // 路径 2：shell 直传。个别设备会把 LF 改写成 CRLF，做一次修复。
-            if let raw = try? self.serviceData("shell", command: "screencap -p", timeout: 40) {
-                lastDetail = "首字节 \(raw.prefix(8).map { String(format: "%02X", $0) }.joined())"
-                let fixed = Self.fixCrLf(raw)
-                if fixed.starts(with: png) { return fixed }
-            }
-
-            // 路径 3：设备端先落盘，再走 file sync 拉取（与文件下载同一通道，实测最稳），
-            // 结束后立刻删除设备上的临时文件。
+            // 路径 2：设备端 screencap 落盘，走 file sync 拉取（与文件下载同一通道，
+            // 不受 shell 流 CRLF 改写影响），拉完立即删除，不在设备留文件。
             let remote = "/data/local/tmp/adbhelper-shot-\(Int(Date().timeIntervalSince1970)).png"
             defer { _ = try? self.shellText("rm -f \(remote)", timeout: 10) }
-            let output = try self.shellText("screencap -p \(remote) && echo APH_SHOT_OK", timeout: 40)
-            guard output.contains("APH_SHOT_OK") else {
-                throw AdbError.device("screencap 执行失败：\(AdbDevice.cleanMessage(output))")
+            do {
+                let output = try self.shellText("screencap -p \(remote) && echo APH_SHOT_OK", timeout: 30)
+                guard output.contains("APH_SHOT_OK") else {
+                    throw AdbError.device("screencap 执行失败：\(AdbDevice.cleanMessage(output))")
+                }
+                let data = try self.pullFileSync(remote)
+                if data.starts(with: png) { return data }
+                details.append("落盘拉取 \(data.count) 字节（首字节 \(Self.hexPrefix(data))）")
+            } catch {
+                details.append("落盘：\(error.localizedDescription)")
             }
-            let data = try self.pullFileSync(remote)
-            guard data.starts(with: png) else {
-                throw AdbError.device("截图数据异常（\(data.count) 字节，\(lastDetail)）")
-            }
-            return data
+
+            throw AdbError.device("截图失败。" + details.joined(separator: "；"))
         }, completion: completion)
     }
 
-    /// 把 shell 通道里被改写成 CRLF 的 PNG 数据还原。
-    private static func fixCrLf(_ data: Data) -> Data {
-        var cleaned = Data()
-        var index = 0
-        while index < data.count {
-            if index + 1 < data.count && data[index] == 0x0d && data[index + 1] == 0x0a {
-                cleaned.append(0x0a)
-                index += 2
-            } else {
-                cleaned.append(data[index])
-                index += 1
-            }
-        }
-        return cleaned
+    private static func hexPrefix(_ data: Data) -> String {
+        data.prefix(8).map { String(format: "%02X", $0) }.joined()
     }
 
     // MARK: - Screen recording

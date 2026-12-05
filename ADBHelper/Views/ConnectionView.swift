@@ -50,6 +50,7 @@ struct ConnectionView: View {
     @State private var recording: ScreenRecording?
     @State private var elapsed = 0
     @State private var isStopping = false
+    @State private var isStarting = false
     @State private var isCapturing = false
 
     private struct InfoKey: Identifiable {
@@ -298,9 +299,14 @@ struct ConnectionView: View {
                     .disabled(isStopping)
                 } else {
                     Button { startRecording() } label: {
-                        controlTile(icon: "video.fill", label: "录像")
+                        controlTile(
+                            icon: "video.fill",
+                            label: isStarting ? "启动中" : "录像",
+                            tint: isStarting ? AppTheme.blue : AppTheme.mint
+                        )
                     }
                     .buttonStyle(.plain)
+                    .disabled(isStarting)
                 }
             }
         }
@@ -350,10 +356,13 @@ struct ConnectionView: View {
     }
 
     private func startRecording() {
-        guard model.ensureConnected() else { return }
+        guard model.ensureConnected(), !isStarting else { return }
         isStopping = false
+        isStarting = true
+        model.notify("正在启动录像…")
         model.device.startScreenRecording { [self] result in
             DispatchQueue.main.async {
+                isStarting = false
                 switch result {
                 case .success(let session):
                     recording = session
