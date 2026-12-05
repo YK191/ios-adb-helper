@@ -102,7 +102,7 @@ final class AdbDevice: ObservableObject {
             do {
                 let banner = try self.connectSync(host: host, port: port)
                 // 清理旧版本或异常退出可能遗留在设备上的录像临时文件。
-                try? self.shellText("rm -f /data/local/tmp/adbhelper-*.mp4 /data/local/tmp/Screenrecord_*.mp4 /sdcard/adbhelper-*.mp4", timeout: 10)
+                try? self.shellText("rm -f /data/local/tmp/adbhelper-*.mp4 /data/local/tmp/Screenrecord_*.mp4 /data/local/tmp/adbhelper-shot-*.png /sdcard/adbhelper-*.mp4", timeout: 10)
                 DispatchQueue.main.async {
                     self.isConnected = true
                     self.status = "已连接 \(host):\(port)"
@@ -416,34 +416,59 @@ final class AdbDevice: ObservableObject {
         perform({ try self.shellText("logcat -d -t \(lines)", timeout: 45) }, completion: completion)
     }
 
+    /// 记住这台设备验证可用的截图路径（UserDefaults），之后不再重复等待超时。
+    private static let screenshotPathKey = "adb.screenshot.path"
+
     func screenshot(completion: @escaping (Result<Data, Error>) -> Void) {
         perform({
             let png = Data([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+            let defaults = UserDefaults.standard
             var details: [String] = []
 
-            // 路径 1：exec-out 直传。二进制安全、最快，支持 exec-out 的设备走这里。
-            do {
-                let raw = try self.serviceData("exec-out", command: "screencap -p", timeout: 20)
-                if raw.starts(with: png) { return raw }
-                details.append("exec-out 返回 \(raw.count) 字节（首字节 \(Self.hexPrefix(raw))）")
-            } catch {
-                details.append("exec-out：\(error.localizedDescription)")
+            let viaExecOut = { () throws -> Data in
+                let raw = try self.serviceData("exec-out", command: "screencap -p", timeout: 12)
+                guard raw.starts(with: png) else {
+                    throw AdbError.device("返回 \(raw.count) 字节（首字节 \(Self.hexPrefix(raw))）")
+                }
+                return raw
             }
-
-            // 路径 2：设备端 screencap 落盘，走 file sync 拉取（与文件下载同一通道，
-            // 不受 shell 流 CRLF 改写影响），拉完立即删除，不在设备留文件。
-            let remote = "/data/local/tmp/adbhelper-shot-\(Int(Date().timeIntervalSince1970)).png"
-            defer { _ = try? self.shellText("rm -f \(remote)", timeout: 10) }
-            do {
+            let viaFile = { () throws -> Data in
+                let remote = "/data/local/tmp/adbhelper-shot-\(Int(Date().timeIntervalSince1970)).png"
+                defer { _ = try? self.shellText("rm -f \(remote)", timeout: 10) }
                 let output = try self.shellText("screencap -p \(remote) && echo APH_SHOT_OK", timeout: 30)
                 guard output.contains("APH_SHOT_OK") else {
                     throw AdbError.device("screencap 执行失败：\(AdbDevice.cleanMessage(output))")
                 }
                 let data = try self.pullFileSync(remote)
-                if data.starts(with: png) { return data }
-                details.append("落盘拉取 \(data.count) 字节（首字节 \(Self.hexPrefix(data))）")
-            } catch {
-                details.append("落盘：\(error.localizedDescription)")
+                guard data.starts(with: png) else {
+                    throw AdbError.device("拉取 \(data.count) 字节（首字节 \(Self.hexPrefix(data))）")
+                }
+                return data
+            }
+
+            // 已探测过设备能力：直接走验证过的路径，秒级出图。
+            if defaults.string(forKey: Self.screenshotPathKey) == "file" {
+                do { return try viaFile() }
+                catch {
+                    details.append("落盘：\(error.localizedDescription)")
+                    do {
+                        let data = try viaExecOut()
+                        defaults.set("exec-out", forKey: Self.screenshotPathKey)
+                        return data
+                    } catch { details.append("exec-out：\(error.localizedDescription)") }
+                }
+            } else {
+                do {
+                    let data = try viaExecOut()
+                    defaults.set("exec-out", forKey: Self.screenshotPathKey)
+                    return data
+                } catch {
+                    details.append("exec-out：\(error.localizedDescription)")
+                    // exec-out 在这台设备不可用，记住走落盘，下次不再等超时。
+                    defaults.set("file", forKey: Self.screenshotPathKey)
+                }
+                do { return try viaFile() }
+                catch { details.append("落盘：\(error.localizedDescription)") }
             }
 
             throw AdbError.device("截图失败。" + details.joined(separator: "；"))
