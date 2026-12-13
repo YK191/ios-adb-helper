@@ -58,7 +58,7 @@ enum SessionInstaller {
 
     /// 读 state.json（短时间内重试，app_process 返回后即应存在）。
     private static func readState(_ device: AdbDevice, dir: String,
-                                  completion: @escaping (Result<State, String>) -> Void) {
+                                  completion: @escaping (Result<State, AdbError>) -> Void) {
         var attempts = 0
         func tick() {
             device.shell("cat \(dir)/state.json 2>/dev/null || echo __NONE__", timeout: 10) { result in
@@ -73,7 +73,7 @@ enum SessionInstaller {
                 attempts += 1
                 if attempts >= 4 { // 约 2 秒
                     let detail = text.contains("__NONE__") ? "未产生状态文件" : AdbDevice.clean(for: text)
-                    completion(.failure(detail))
+                    completion(.failure(.protocolError(detail)))
                 } else {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { tick() }
                 }
@@ -86,7 +86,7 @@ enum SessionInstaller {
     private static func runInstaller(_ device: AdbDevice, action: String, dir: String,
                                      apk: String?, mode: String?,
                                      timeout: Double,
-                                     completion: @escaping (Result<State, String>) -> Void) {
+                                     completion: @escaping (Result<State, AdbError>) -> Void) {
         var cmd = "CLASSPATH=\(AdbDevice.shellQuote(dexRemote)) run-as com.xp.xpad "
             + "/system/bin/app_process /system/bin CarSessionInstaller "
             + action + " " + AdbDevice.shellQuote(dir)
@@ -96,7 +96,7 @@ enum SessionInstaller {
         device.shell(cmd, timeout: timeout) { runResult in
             switch runResult {
             case .failure(let e):
-                completion(.failure("命令执行失败：\(e.localizedDescription)"))
+                completion(.failure(.device("命令执行失败：\(e.localizedDescription)")))
             case .success(let out):
                 // inspect/install 失败时 stderr 会混入输出；先读 state，没有再判输出
                 readState(device, dir: dir) { stateResult in
@@ -106,12 +106,12 @@ enum SessionInstaller {
                     case .failure(let detail):
                         let cleaned = AdbDevice.clean(for: out)
                         if cleaned.isEmpty {
-                            completion(.failure(detail))
+                            completion(.failure(.protocolError(detail)))
                         } else if cleaned.contains("run-as:") || cleaned.contains("not debuggable")
                                     || cleaned.contains("ClassNotFound") || cleaned.contains("Error") {
-                            completion(.failure(cleaned))
+                            completion(.failure(.device(cleaned)))
                         } else {
-                            completion(.failure("\(detail)；输出：\(cleaned)"))
+                            completion(.failure(.device("\(detail)；输出：\(cleaned)")))
                         }
                     }
                 }
