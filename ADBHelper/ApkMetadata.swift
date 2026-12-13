@@ -5,9 +5,18 @@ import Compression
 /// 精确定位 <manifest package="..."> 的 package 属性。
 enum ApkMetadata {
     static func packageName(at url: URL) -> String? {
-        guard let data = try? Data(contentsOf: url),
-              let xml = extractManifest(from: data),
-              let name = parsePackage(from: xml) else { return nil }
+        guard let data = try? Data(contentsOf: url) else {
+            NSLog("[APK] 无法读取文件: %@", url.path)
+            return nil
+        }
+        guard let xml = extractManifest(from: data) else {
+            NSLog("[APK] 无法提取 manifest, APK %d bytes", data.count)
+            return nil
+        }
+        guard let name = parsePackage(from: xml) else {
+            NSLog("[APK] manifest %d bytes 无法解析包名", xml.count)
+            return nil
+        }
         return name
     }
 
@@ -63,22 +72,33 @@ enum ApkMetadata {
     }
 
     private static func inflate(_ data: Data, expected: Int) -> Data? {
-        var wrapped = Data([0x78, 0x01]) // RAW deflate -> zlib wrapper
-        wrapped.append(data)
-        let bufferSize = max(expected, 1) + 128 * 1024
-        var buffer = [UInt8](repeating: 0, count: bufferSize)
-        let n = wrapped.withUnsafeBytes { raw -> Int in
-            guard let base = raw.baseAddress else { return 0 }
-            return buffer.withUnsafeMutableBytes { out in
-                guard let outBase = out.baseAddress else { return 0 }
-                return compression_decode_buffer(
-                    outBase.assumingMemoryBound(to: UInt8.self), bufferSize,
-                    base.assumingMemoryBound(to: UInt8.self), wrapped.count,
-                    nil, COMPRESSION_ZLIB)
+        // ZIP 里是 RAW deflate（无 zlib 头），必须用 compression_stream 的
+        // COMPRESSION_STREAM_RAW 解码；decode_buffer+ZLIB 解不了。
+        let dstSize = max(expected, 1) + 256 * 1024
+        var dst = [UInt8](repeating: 0, count: dstSize)
+        var stream = compression_stream(
+            dst_ptr: nil, dst_size: 0, src_ptr: nil, src_size: 0,
+            state: nil, flags: 0)
+        defer { compression_stream_destroy(&stream) }
+        guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE,
+                                      COMPRESSION_RAW) != COMPRESSION_STATUS_ERROR else { return nil }
+
+        var total = 0
+        let ok = data.withUnsafeBytes { src -> Bool in
+            guard let base = src.baseAddress else { return false }
+            stream.src_ptr = base.assumingMemoryBound(to: UInt8.self)
+            stream.src_size = data.count
+            return dst.withUnsafeMutableBytes { out -> Bool in
+                guard let outBase = out.baseAddress else { return false }
+                stream.dst_ptr = outBase.assumingMemoryBound(to: UInt8.self)
+                stream.dst_size = dstSize
+                let status = compression_stream_process(&stream, 0)
+                total = dstSize - stream.dst_size
+                return status == COMPRESSION_STATUS_END || status == COMPRESSION_STATUS_OK
             }
         }
-        guard n > 0 else { return nil }
-        return Data(buffer.prefix(n))
+        guard ok, total > 0 else { return nil }
+        return Data(dst.prefix(total))
     }
 
     // MARK: - Binary AXML
