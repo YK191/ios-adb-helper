@@ -72,29 +72,32 @@ enum ApkMetadata {
     }
 
     private static func inflate(_ data: Data, expected: Int) -> Data? {
-        // ZIP 里是 RAW deflate（无 zlib 头），必须用 compression_stream 的
-        // COMPRESSION_STREAM_RAW 解码；decode_buffer+ZLIB 解不了。
+        // ZIP 的 deflate 是 RAW 格式。用流式 decoder + COMPRESSION_ZLIB
+        // （补 zlib 头）可以在缺 adler32 尾部时仍拿到全部解压数据。
+        var wrapped = Data([0x78, 0x01])
+        wrapped.append(data)
         let dstSize = max(expected, 1) + 256 * 1024
         var dst = [UInt8](repeating: 0, count: dstSize)
+        var state: OpaquePointer?
         var stream = compression_stream(
-            dst_ptr: nil, dst_size: 0, src_ptr: nil, src_size: 0,
-            state: nil, flags: 0)
-        defer { compression_stream_destroy(&stream) }
+            dst_ptr: nil, dst_size: 0, src_ptr: nil, src_size: 0, state: &state)
         guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE,
-                                      COMPRESSION_RAW) != COMPRESSION_STATUS_ERROR else { return nil }
-
+                                      COMPRESSION_ZLIB) != COMPRESSION_STATUS_ERROR else {
+            return nil
+        }
+        defer { compression_stream_destroy(&stream) }
         var total = 0
-        let ok = data.withUnsafeBytes { src -> Bool in
+        let ok = wrapped.withUnsafeBytes { src -> Bool in
             guard let base = src.baseAddress else { return false }
             stream.src_ptr = base.assumingMemoryBound(to: UInt8.self)
-            stream.src_size = data.count
+            stream.src_size = wrapped.count
             return dst.withUnsafeMutableBytes { out -> Bool in
                 guard let outBase = out.baseAddress else { return false }
                 stream.dst_ptr = outBase.assumingMemoryBound(to: UInt8.self)
                 stream.dst_size = dstSize
                 let status = compression_stream_process(&stream, 0)
                 total = dstSize - stream.dst_size
-                return status == COMPRESSION_STATUS_END || status == COMPRESSION_STATUS_OK
+                return status != COMPRESSION_STATUS_ERROR
             }
         }
         guard ok, total > 0 else { return nil }
