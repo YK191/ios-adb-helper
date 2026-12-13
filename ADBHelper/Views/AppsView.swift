@@ -238,7 +238,6 @@ struct AppsView: View {
         SessionInstaller.runAsAvailable(model.device) { runasResult in
             runAsOK = runasResult
         }
-        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.doubleValue ?? 0
         model.device.pushFile(from: url, to: remote, progress: { fraction in
             DispatchQueue.main.async {
                 installProgress = min(fraction * 0.5, 0.5) // 上传占 0–50%
@@ -247,19 +246,22 @@ struct AppsView: View {
             if scoped { url.stopAccessingSecurityScopedResource() }
             switch pushResult {
             case .failure(let e):
-                DispatchQueue.main.async { model.notify("上传失败：\(e.localizedDescription)") }
+                DispatchQueue.main.async {
+                    model.notify("上传失败：\(e.localizedDescription)")
+                    installProgress = nil
+                }
                 return
             case .success:
-                // 权限确保可读
                 model.device.shell("chmod 644 \(remote)") { _ in
                     DispatchQueue.main.async {
                         installProgress = 0.6
                         model.notify("正在识别包名…")
                     }
-                    // 检测此刻应该已完成（并行）；仍未完成则等它
                     func proceed(_ runas: Result<Void, Error>?) {
                         guard let runas = runas else {
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proceed(runAsOK) }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                proceed(runAsOK)
+                            }
                             return
                         }
                         if case .failure(let e) = runas {
@@ -296,7 +298,6 @@ struct AppsView: View {
             }
         }
     }
-}
 
     /// 位置选好后：先 apply 设置位置，再安装，安装后 finish 核验/恢复。
     private func startInstall(appType: Int) {
@@ -380,5 +381,4 @@ private extension Font {
     static func footlineWeight() -> Font {
         .footnote.weight(.medium)
     }
-}
 }
