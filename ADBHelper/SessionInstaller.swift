@@ -106,12 +106,12 @@ enum SessionInstaller {
                     case .failure(let detail):
                         let cleaned = AdbDevice.clean(for: out)
                         if cleaned.isEmpty {
-                            completion(.failure(.protocolError(detail)))
+                            completion(.failure(.protocolError(detail.localizedDescription)))
                         } else if cleaned.contains("run-as:") || cleaned.contains("not debuggable")
                                     || cleaned.contains("ClassNotFound") || cleaned.contains("Error") {
                             completion(.failure(.device(cleaned)))
                         } else {
-                            completion(.failure(.device("\(detail)；输出：\(cleaned)")))
+                            completion(.failure(.device("\(detail.localizedDescription)；输出：\(cleaned)")))
                         }
                     }
                 }
