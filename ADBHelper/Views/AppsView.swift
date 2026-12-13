@@ -16,6 +16,7 @@ struct AppsView: View {
     /// 待安装的 APK 与解析出的包名（小鹏首次安装时才需要选位置）
     @State private var pendingInstall: (url: URL, package: String)?
     @State private var showLocationPicker = false
+    @State private var needsScoped = false
 
     private var filtered: [AppInfo] {
         let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
@@ -109,8 +110,10 @@ struct AppsView: View {
                 DocumentPicker { url in
                     showImporter = false
                     model.notify("已选择 \(url.lastPathComponent)")
+                    // 文件 App 选来的 URL 必须先取得安全访问权限，否则读不到 APK 内容
+                    let scoped = url.startAccessingSecurityScopedResource()
                     DispatchQueue.main.async {
-                        handlePickedAPK(url)
+                        handlePickedAPK(url, scoped: scoped)
                     }
                 }
             }
@@ -216,11 +219,12 @@ struct AppsView: View {
     }
 
     /// 选中 APK 后：小鹏车机 + 首次安装 + 可设置位置的包 → 弹位置选择；否则直接安装。
-    private func handlePickedAPK(_ url: URL) {
+    private func handlePickedAPK(_ url: URL, scoped: Bool) {
+        defer { if !needsScoped && scoped { url.stopAccessingSecurityScopedResource() } }
         guard model.ensureConnected() else { return }
         guard let package = ApkMetadata.packageName(at: url), !package.isEmpty else {
             model.notify("无法读取 APK 包名，仍可继续安装")
-            performInstall(url, snapshot: nil)
+            performInstall(url, snapshot: nil, scoped: scoped)
             return
         }
         let info = model.deviceInfo
@@ -229,10 +233,11 @@ struct AppsView: View {
         let alreadyInstalled = apps.contains { $0.packageName == package }
 
         if isXPeng, !alreadyInstalled, InstallPlacement.canChooseLocation(package) {
+            needsScoped = true // 位置选择期间保持文件访问权
             pendingInstall = (url, package)
             showLocationPicker = true
         } else {
-            performInstall(url, snapshot: nil)
+            performInstall(url, snapshot: nil, scoped: scoped)
         }
     }
 
@@ -243,30 +248,26 @@ struct AppsView: View {
         installProgress = 0
         model.notify("正在设置安装位置…")
         let url = pending.url
-        let didAccess = url.startAccessingSecurityScopedResource()
         InstallPlacement.apply(model.device, package: pending.package, type: appType) { result in
             DispatchQueue.main.async {
                 switch result {
                 case .failure(let error):
-                    if didAccess { url.stopAccessingSecurityScopedResource() }
                     self.installProgress = nil
                     self.model.notify("安装位置设置失败，已取消安装：\(error.localizedDescription)")
                 case .success(let snapshot):
-                    self.performInstall(url, snapshot: snapshot) {
-                        if didAccess { url.stopAccessingSecurityScopedResource() }
-                    }
+                    self.performInstall(url, snapshot: snapshot, scoped: true)
                 }
             }
         }
     }
 
     /// 真正执行安装；snapshot 非 nil 时安装后做 finish 收尾。
-    private func performInstall(_ url: URL, snapshot: InstallPlacement.Snapshot?, cleanup: (() -> Void)? = nil) {
+    private func performInstall(_ url: URL, snapshot: InstallPlacement.Snapshot?, scoped: Bool) {
         installProgress = 0
         model.device.installApk(from: url, progress: { value in
             DispatchQueue.main.async { installProgress = value }
         }) { result in
-            cleanup?()
+            if scoped { url.stopAccessingSecurityScopedResource() }
             DispatchQueue.main.async {
                 self.installProgress = nil
                 switch result {

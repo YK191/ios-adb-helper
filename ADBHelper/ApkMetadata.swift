@@ -134,7 +134,7 @@ enum ApkMetadata {
         let attrSize = Int(le16(b, start + 26))
         let attrCount = Int(le16(b, start + 28))
         guard attrSize >= 20 else { return nil }
-        var p = start + attrStart
+        var p = start + 16 + attrStart // attributeStart 相对 header 结束位置
         for _ in 0..<attrCount {
             guard p + 20 <= b.count, p + 20 <= start + size else { return nil }
             let attrNameIndex = Int(le32(b, p + 4))
