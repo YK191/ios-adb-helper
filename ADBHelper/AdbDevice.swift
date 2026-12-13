@@ -963,6 +963,26 @@ final class AdbDevice: ObservableObject {
         return output
     }
 
+    /// 从设备端读取 APK 包名：把 APK push 到设备，用 strings 提取 manifest 里的
+    /// 字符串，取最短的合法包名（根包名一定比它的子组件短）。作为 iOS 侧解析失败的兜底。
+    func readPackageName(from url: URL, completion: @escaping (Result<String, Error>) -> Void) {
+        perform({
+            let remote = "/data/local/tmp/adbhelper-inspect-\(UUID().uuidString).apk"
+            defer { _ = try? self.shellText("rm -f \(remote)", timeout: 10) }
+            try self.pushFileSync(from: url, to: remote)
+            let script = "unzip -p \(remote) AndroidManifest.xml | tr -d '\\000' | "
+                + "grep -oE '[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+' "
+                + "| grep -vE '^(android|com\\.android|com\\.xiaopeng|vnd|schemas)\\.|android\\.com$' "
+                + "| awk '{ print length, $0 }' | sort -n | head -1 | cut -d' ' -f2"
+            let output = try self.shellText(script, timeout: 40)
+            let name = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(whereSeparator: { $0.isNewline }).first.map(String.init)?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            guard !name.isEmpty else { throw AdbError.device("设备端未能识别 APK 包名") }
+            return name
+        }, completion: completion)
+    }
+
     func installApk(from url: URL, completion: @escaping (Result<String, Error>) -> Void) {
         installApk(from: url, progress: nil, completion: completion)
     }

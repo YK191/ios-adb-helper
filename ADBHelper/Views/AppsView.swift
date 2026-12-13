@@ -118,8 +118,8 @@ struct AppsView: View {
                 }
             }
             .confirmationDialog("选择安装位置", isPresented: $showLocationPicker) {
-                Button("X-Pad（默认位置）") { startInstall(appType: 0) }
-                Button("车机桌面") { startInstall(appType: 8) }
+                Button("X-Pad（默认位置）") { startInstall(appType: 8) }
+                Button("车机桌面") { startInstall(appType: 0) }
                 Button("取消", role: .cancel) { pendingInstall = nil }
             } message: {
                 Text("首次安装「\(pendingInstall?.package ?? "")」选择位置。覆盖安装不会改变已有位置。")
@@ -222,29 +222,31 @@ struct AppsView: View {
     private func handlePickedAPK(_ url: URL, scoped: Bool) {
         defer { if !needsScoped && scoped { url.stopAccessingSecurityScopedResource() } }
         guard model.ensureConnected() else { return }
-        let parsed = ApkMetadata.packageName(at: url)
         let brand = model.deviceInfo["ro.product.brand"]
         let isXPeng = InstallPlacement.isXPeng(brand: brand)
-
-        if let package = parsed, !package.isEmpty {
-            let alreadyInstalled = apps.contains { $0.packageName == package }
-            if isXPeng, !alreadyInstalled, InstallPlacement.canChooseLocation(package) {
-                needsScoped = true
-                pendingInstall = (url, package)
-                showLocationPicker = true
-                return
+        // 优先设备端解析（已验证可靠），绕过 iOS 侧 ZIP/AXML 解析的兼容性问题。
+        model.notify("正在识别 APK 包名…")
+        model.device.readPackageName(from: url) { [self] result in
+            let package: String?
+            switch result {
+            case .success(let name): package = name
+            case .failure: package = ApkMetadata.packageName(at: url) // 设备端失败再试本地
             }
-            performInstall(url, snapshot: nil, scoped: scoped)
-        } else if isXPeng {
-            // 解析失败但设备是小鹏：仍然让用户选位置，不能静默装到默认位置。
-            // 用空包名时跳过 snapshot/apply 失败提示，仅提示位置选择用于记录。
-            model.notify("未能解析 APK 包名，仍可选择目标位置")
-            needsScoped = true
-            pendingInstall = (url, "")
-            showLocationPicker = true
-        } else {
-            model.notify("无法读取 APK 包名，仍可继续安装")
-            performInstall(url, snapshot: nil, scoped: scoped)
+            DispatchQueue.main.async {
+                guard let package = package, !package.isEmpty else {
+                    model.notify("无法识别 APK 包名，已取消安装")
+                    if scoped { url.stopAccessingSecurityScopedResource() }
+                    return
+                }
+                let alreadyInstalled = self.apps.contains { $0.packageName == package }
+                if isXPeng, !alreadyInstalled, InstallPlacement.canChooseLocation(package) {
+                    needsScoped = true
+                    pendingInstall = (url, package)
+                    showLocationPicker = true
+                } else {
+                    performInstall(url, snapshot: nil, scoped: scoped)
+                }
+            }
         }
     }
 

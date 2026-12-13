@@ -4,8 +4,8 @@ import Foundation
 ///
 /// 通过 ADB 把 placement.dex 推到设备，再用 app_process 以 system 身份
 /// 反射调用小鹏隐藏 API：
-///   - appType 0  = X-Pad（默认安装位置）
-///   - appType 8  = 桌面
+///   - appType 8  = X-Pad（默认安装位置）
+///   - appType 0  = 桌面
 /// 安装前 snapshot + apply，安装完成后 finish（安装成功则保留，取消则恢复）。
 enum InstallPlacement {
     static let remoteDex = "/data/local/tmp/adbhelper-placement.dex"
@@ -168,7 +168,7 @@ enum InstallPlacement {
                         device.shell(runCommand("verify", snapshot: snapshot)) { verifyResult in
                             switch verifyResult {
                             case .success(let v) where v.contains("PLACEMENT_VERIFIED"):
-                                completion(.success("已安装到\(snapshot.type == 8 ? "桌面" : "X-Pad")"))
+                                completion(.success("已安装到\(snapshot.type == 0 ? "桌面" : "X-Pad")"))
                             case .success(let v):
                                 completion(.success("安装完成，位置核验：\(AdbDevice.clean(for: v))"))
                             case .failure(let e): completion(.failure(e))
