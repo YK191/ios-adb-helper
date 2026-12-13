@@ -1,11 +1,17 @@
 import Foundation
 
 /// X-Pad 静默安装（XpCarCrate 方案）：
-///   CLASSPATH=<installer.dex> run-as com.xp.xpad app_process /system/bin CarSessionInstaller ...
-/// 以 com.xp.xpad 应用身份创建 PackageInstaller session，setRequireUserAction 关闭确认。
-/// 前提：com.xp.xpad 可调试（run-as 可用）。
+///   CLASSPATH=<dex> run-as com.xp.xpad app_process /system/bin CarSessionInstaller ...
+///
+/// SELinux 要点：X-Pad 应用身份（untrusted_app 域）读 /data/local/tmp（shell_data_file）
+/// 会被拒。因此 dex、APK、工作目录、state.json 全部放在
+/// /data/user/0/com.xp.xpad/code_cache（X-Pad 私有目录），
+/// 文件通过 `cat <远程> | run-as com.xp.xpad sh -c 'cat > <私有路径>'` 管道复制
+/// （左侧 cat 以 shell 身份读，右侧以 X-Pad 身份写自己的目录）。
 enum SessionInstaller {
-    static let dexRemote = InstallPlacement.installerDex
+    /// X-Pad 私有缓存目录
+    static let privateDir = "/data/user/0/com.xp.xpad/code_cache"
+    static let privateDex = privateDir + "/adbhelper-installer.dex"
 
     struct State: Decodable {
         let phase: String?
@@ -17,7 +23,27 @@ enum SessionInstaller {
         let message: String?
     }
 
-    /// push installer.dex（幂等，一次会话只推一次）并授权。
+    /// 把 /data/local/tmp 的文件通过管道复制进 X-Pad 私有目录。
+    static func pipeIntoPrivate(_ device: AdbDevice, remote: String, privatePath: String,
+                                completion: @escaping (Result<Void, Error>) -> Void) {
+        let cmd = "cat \(AdbDevice.shellQuote(remote)) | run-as com.xp.xpad sh -c "
+            + AdbDevice.shellQuote("cat > \(privatePath) && chmod 600 \(privatePath)")
+            + " && run-as com.xp.xpad ls -l \(AdbDevice.shellQuote(privatePath))"
+        device.shell(cmd, timeout: 120) { result in
+            switch result {
+            case .failure(let e): completion(.failure(e)); return
+            case .success(let out):
+                // 校验文件确实出现在 X-Pad 目录里
+                guard out.contains(privatePath.components(separatedBy: "/").last ?? "") else {
+                    completion(.failure(AdbError.device("复制到 X-Pad 私有目录失败：\(AdbDevice.clean(for: out))")))
+                    return
+                }
+                completion(.success(()))
+            }
+        }
+    }
+
+    /// 准备 dex（推到 /data/local/tmp 再管道进私有目录）+ appops 授权。
     static func ensureDex(_ device: AdbDevice, completion: @escaping (Result<Void, Error>) -> Void) {
         guard let dex = Data(base64Encoded: InstallerDexData.base64) else {
             completion(.failure(AdbError.protocolError("内置安装组件损坏")))
@@ -28,21 +54,26 @@ enum SessionInstaller {
         do { try dex.write(to: temp) } catch {
             completion(.failure(error)); return
         }
-        device.pushFile(from: temp, to: dexRemote) { result in
+        device.pushFile(from: temp, to: "/data/local/tmp/adbhelper-installer.dex") { result in
             try? FileManager.default.removeItem(at: temp)
             switch result {
             case .failure(let e): completion(.failure(e)); return
             case .success:
-                device.shell("chmod 644 \(dexRemote)") { _ in
-                    device.shell("run-as com.xp.xpad appops set com.xp.xpad REQUEST_INSTALL_PACKAGES allow") { _ in
-                        completion(.success(()))
+                pipeIntoPrivate(device, remote: "/data/local/tmp/adbhelper-installer.dex",
+                                privatePath: privateDex) { pipeResult in
+                    switch pipeResult {
+                    case .failure(let e): completion(.failure(e)); return
+                    case .success:
+                        device.shell("run-as com.xp.xpad appops set com.xp.xpad REQUEST_INSTALL_PACKAGES allow") { _ in
+                            completion(.success(()))
+                        }
                     }
                 }
             }
         }
     }
 
-    /// 检测 run-as com.xp.xpad 是否可用。
+    /// run-as 可用性检测。
     static func runAsAvailable(_ device: AdbDevice, completion: @escaping (Result<Void, Error>) -> Void) {
         device.shell("run-as com.xp.xpad id", timeout: 10) { result in
             switch result {
@@ -56,12 +87,12 @@ enum SessionInstaller {
         }
     }
 
-    /// 读 state.json（短时间内重试，app_process 返回后即应存在）。
+    /// 读 state.json（X-Pad 身份读自己的文件）。
     private static func readState(_ device: AdbDevice, dir: String,
                                   completion: @escaping (Result<State, AdbError>) -> Void) {
         var attempts = 0
         func tick() {
-            device.shell("cat \(dir)/state.json 2>/dev/null || echo __NONE__", timeout: 10) { result in
+            device.shell("run-as com.xp.xpad cat \(dir)/state.json 2>/dev/null || echo __NONE__", timeout: 10) { result in
                 var text = ""
                 if case .success(let out) = result { text = out }
                 if !text.contains("__NONE__"), text.contains("{"),
@@ -71,9 +102,8 @@ enum SessionInstaller {
                     return
                 }
                 attempts += 1
-                if attempts >= 4 { // 约 2 秒
-                    let detail = text.contains("__NONE__") ? "未产生状态文件" : AdbDevice.clean(for: text)
-                    completion(.failure(.protocolError(detail)))
+                if attempts >= 6 { // 约 3 秒
+                    completion(.failure(.protocolError("未产生状态文件")))
                 } else {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { tick() }
                 }
@@ -87,7 +117,7 @@ enum SessionInstaller {
                                      apk: String?, mode: String?,
                                      timeout: Double,
                                      completion: @escaping (Result<State, AdbError>) -> Void) {
-        var cmd = "CLASSPATH=\(AdbDevice.shellQuote(dexRemote)) run-as com.xp.xpad "
+        var cmd = "CLASSPATH=\(AdbDevice.shellQuote(privateDex)) run-as com.xp.xpad "
             + "/system/bin/app_process /system/bin CarSessionInstaller "
             + action + " " + AdbDevice.shellQuote(dir)
         if let apk = apk {
@@ -98,7 +128,6 @@ enum SessionInstaller {
             case .failure(let e):
                 completion(.failure(.device("命令执行失败：\(e.localizedDescription)")))
             case .success(let out):
-                // inspect/install 失败时 stderr 会混入输出；先读 state，没有再判输出
                 readState(device, dir: dir) { stateResult in
                     switch stateResult {
                     case .success(let state):
@@ -127,20 +156,30 @@ enum SessionInstaller {
             case .failure(let e): completion(.failure(e)); return
             case .success: break
             }
-            let dir = "/data/local/tmp/adbhelper-inspect-\(UUID().uuidString)"
-            device.shell("mkdir -p \(dir) && chmod 700 \(dir)") { _ in
-                runInstaller(device, action: "inspect", dir: dir, apk: apkPath, mode: "new",
-                             timeout: 60) { result in
-                    device.shell("rm -rf \(dir)") { _ in
-                        switch result {
-                        case .failure(let e): completion(.failure(e))
-                        case .success(let state):
-                            guard let name = state.packageName, !name.isEmpty else {
-                                completion(.failure(AdbError.device(
-                                    "设备端未能解析包名：\(state.message ?? "无信息")")))
-                                return
+            // APK 管道复制进 X-Pad 私有目录
+            let privateApk = privateDir + "/adbhelper-inspect.apk"
+            pipeIntoPrivate(device, remote: apkPath, privatePath: privateApk) { pipeResult in
+                switch pipeResult {
+                case .failure(let e):
+                    completion(.failure(AdbError.device("无法把 APK 复制到 X-Pad 私有目录：\(e.localizedDescription)")))
+                    return
+                case .success: break
+                }
+                let dir = privateDir + "/adbhelper-inspect"
+                device.shell("run-as com.xp.xpad mkdir -p \(dir)") { _ in
+                    runInstaller(device, action: "inspect", dir: dir, apk: privateApk, mode: "new",
+                                 timeout: 60) { result in
+                        device.shell("run-as com.xp.xpad rm -rf \(dir) \(privateApk)") { _ in
+                            switch result {
+                            case .failure(let e): completion(.failure(e))
+                            case .success(let state):
+                                guard let name = state.packageName, !name.isEmpty else {
+                                    completion(.failure(AdbError.device(
+                                        "设备端未能解析包名：\(state.message ?? "无信息")")))
+                                    return
+                                }
+                                completion(.success(name))
                             }
-                            completion(.success(name))
                         }
                     }
                 }
@@ -157,24 +196,30 @@ enum SessionInstaller {
             case .failure(let e): completion(.failure(e)); return
             case .success: break
             }
-            let dir = "/data/local/tmp/adbhelper-install-\(UUID().uuidString)"
-            device.shell("mkdir -p \(dir) && chmod 700 \(dir)") { _ in
-                progress?(0.15)
-                runInstaller(device, action: "install", dir: dir, apk: apkPath,
-                             mode: isNew ? "new" : "update", timeout: 600) { result in
-                    progress?(0.9)
-                    device.shell("rm -rf \(dir)") { _ in
-                        switch result {
-                        case .failure(let e): completion(.failure(e))
-                        case .success(let state):
-                            // PackageInstaller 约定 status -1 = SUCCESS
-                            if let status = state.status, status == -1 {
-                                progress?(1)
-                                completion(.success(state.message?.isEmpty == false ? state.message! : "安装成功"))
-                            } else {
-                                let code = state.status ?? -999
-                                completion(.failure(AdbError.device(
-                                    "安装失败（\(code)）：\(state.message ?? "未知错误")")))
+            let privateApk = privateDir + "/adbhelper-pending.apk"
+            pipeIntoPrivate(device, remote: apkPath, privatePath: privateApk) { pipeResult in
+                switch pipeResult {
+                case .failure(let e): completion(.failure(e)); return
+                case .success:
+                    progress?(0.15)
+                    let dir = privateDir + "/adbhelper-install"
+                    device.shell("run-as com.xp.xpad mkdir -p \(dir)") { _ in
+                        runInstaller(device, action: "install", dir: dir, apk: privateApk,
+                                     mode: isNew ? "new" : "update", timeout: 600) { result in
+                            progress?(0.9)
+                            device.shell("run-as com.xp.xpad rm -rf \(dir) \(privateApk)") { _ in
+                                switch result {
+                                case .failure(let e): completion(.failure(e))
+                                case .success(let state):
+                                    if let status = state.status, status == -1 {
+                                        progress?(1)
+                                        completion(.success(state.message?.isEmpty == false ? state.message! : "安装成功"))
+                                    } else {
+                                        let code = state.status ?? -999
+                                        completion(.failure(AdbError.device(
+                                            "安装失败（\(code)）：\(state.message ?? "未知错误")")))
+                                    }
+                                }
                             }
                         }
                     }
