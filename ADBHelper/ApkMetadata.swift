@@ -47,7 +47,8 @@ enum ApkMetadata {
         let n = wrapped.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else { return 0 }
             return buffer.withUnsafeMutableBytes { out in
-                compression_decode_buffer(out.baseAddress?.assumingMemoryBound(to: UInt8.self), bufferSize,
+                guard let outBase = out.baseAddress else { return 0 }
+                return compression_decode_buffer(outBase.assumingMemoryBound(to: UInt8.self), bufferSize,
                     base.assumingMemoryBound(to: UInt8.self), wrapped.count,
                     nil, COMPRESSION_ZLIB)
             }
