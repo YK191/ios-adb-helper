@@ -101,9 +101,12 @@ enum InstallPlacement {
                         switch runas {
                         case .success(let out) where out.contains("uid="):
                             completion(.success(()))
-                        default:
+                        case .success(let out):
                             completion(.failure(AdbError.device(
-                                "run-as com.xp.xpad 不可用（X-Pad 非调试模式），无法静默安装。输出：\(runas.map { _ in "" } ?? "")")))
+                                "run-as com.xp.xpad 不可用（X-Pad 非调试模式）：\(AdbDevice.clean(for: out))")))
+                        case .failure(let e):
+                            completion(.failure(AdbError.device(
+                                "run-as com.xp.xpad 不可用（X-Pad 非调试模式）：\(e.localizedDescription)")))
                         }
                     }
                 }
