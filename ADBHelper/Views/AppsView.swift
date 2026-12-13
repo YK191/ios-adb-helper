@@ -13,6 +13,9 @@ struct AppsView: View {
     @State private var hasLoaded = false
     @State private var loadToken = 0
     @State private var installProgress: Double? = nil
+    /// 待安装的 APK 与解析出的包名（小鹏首次安装时才需要选位置）
+    @State private var pendingInstall: (url: URL, package: String)?
+    @State private var showLocationPicker = false
 
     private var filtered: [AppInfo] {
         let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
@@ -106,25 +109,17 @@ struct AppsView: View {
                 DocumentPicker { url in
                     showImporter = false
                     model.notify("已选择 \(url.lastPathComponent)")
-                    guard model.ensureConnected() else { return }
-                    let didAccess = url.startAccessingSecurityScopedResource()
-                    installProgress = 0
-                    model.device.installApk(from: url, progress: { value in
-                        DispatchQueue.main.async { installProgress = value }
-                    }) { installResult in
-                        if didAccess { url.stopAccessingSecurityScopedResource() }
-                        DispatchQueue.main.async {
-                            installProgress = nil
-                            switch installResult {
-                            case .success:
-                                model.notify("安装完成")
-                                load()
-                            case .failure(let error):
-                                model.notify(error.localizedDescription)
-                            }
-                        }
+                    DispatchQueue.main.async {
+                        handlePickedAPK(url)
                     }
                 }
+            }
+            .confirmationDialog("选择安装位置", isPresented: $showLocationPicker) {
+                Button("X-Pad（默认位置）") { startInstall(appType: 0) }
+                Button("车机桌面") { startInstall(appType: 8) }
+                Button("取消", role: .cancel) { pendingInstall = nil }
+            } message: {
+                Text("首次安装「\(pendingInstall?.package ?? "")」选择位置。覆盖安装不会改变已有位置。")
             }
             .overlay {
                 if let progress = installProgress {
@@ -215,6 +210,92 @@ struct AppsView: View {
                 case .success(let list):
                     apps = list
                 case .failure(let error): model.notify(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    /// 选中 APK 后：小鹏车机 + 首次安装 + 可设置位置的包 → 弹位置选择；否则直接安装。
+    private func handlePickedAPK(_ url: URL) {
+        guard model.ensureConnected() else { return }
+        guard let package = ApkMetadata.packageName(at: url), !package.isEmpty else {
+            model.notify("无法读取 APK 包名，仍可继续安装")
+            performInstall(url, snapshot: nil)
+            return
+        }
+        let info = model.deviceInfo
+        let brand = info["ro.product.brand"]
+        let manufacturer = info["ro.product.manufacturer"]
+        let isXPeng = InstallPlacement.isXPeng(brand: brand, manufacturer: manufacturer)
+        let alreadyInstalled = apps.contains { $0.packageName == package }
+
+        if isXPeng, !alreadyInstalled, InstallPlacement.canChooseLocation(package) {
+            pendingInstall = (url, package)
+            showLocationPicker = true
+        } else {
+            performInstall(url, snapshot: nil)
+        }
+    }
+
+    /// 位置选好后：先 apply 设置位置，再安装，安装后 finish 核验/恢复。
+    private func startInstall(appType: Int) {
+        guard let pending = pendingInstall else { return }
+        pendingInstall = nil
+        installProgress = 0
+        model.notify("正在设置安装位置…")
+        let url = pending.url
+        let didAccess = url.startAccessingSecurityScopedResource()
+        InstallPlacement.apply(model.device, package: pending.package, type: appType) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else {
+                    if didAccess { url.stopAccessingSecurityScopedResource() }
+                    return
+                }
+                switch result {
+                case .failure(let error):
+                    if didAccess { url.stopAccessingSecurityScopedResource() }
+                    self.installProgress = nil
+                    self.model.notify("安装位置设置失败，已取消安装：\(error.localizedDescription)")
+                case .success(let snapshot):
+                    self.performInstall(url, snapshot: snapshot) {
+                        if didAccess { url.stopAccessingSecurityScopedResource() }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 真正执行安装；snapshot 非 nil 时安装后做 finish 收尾。
+    private func performInstall(_ url: URL, snapshot: InstallPlacement.Snapshot?, cleanup: (() -> Void)? = nil) {
+        installProgress = 0
+        model.device.installApk(from: url, progress: { value in
+            DispatchQueue.main.async { installProgress = value }
+        }) { [weak self] result in
+            cleanup?()
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.installProgress = nil
+                switch result {
+                case .failure(let error):
+                    self.model.notify(error.localizedDescription)
+                    if let snapshot = snapshot {
+                        InstallPlacement.finish(self.model.device, snapshot: snapshot) { _ in }
+                    }
+                case .success:
+                    if let snapshot = snapshot {
+                        InstallPlacement.finish(self.model.device, snapshot: snapshot) { finishResult in
+                            DispatchQueue.main.async {
+                                switch finishResult {
+                                case .success(let msg): self.model.notify("安装完成 · \(msg)")
+                                case .failure(let e): self.model.notify("安装完成，但位置收尾异常：\(e.localizedDescription)")
+                                }
+                                self.load()
+                            }
+                        }
+                    } else {
+                        self.model.notify("安装完成")
+                        self.load()
+                    }
                 }
             }
         }

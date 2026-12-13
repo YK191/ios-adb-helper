@@ -768,6 +768,11 @@ final class AdbDevice: ObservableObject {
     }
 
     private static func cleanMessage(_ raw: String) -> String {
+        clean(for: raw)
+    }
+
+    /// 提取设备输出里最后几行有效文本，用于错误提示。
+    static func clean(for raw: String) -> String {
         let lines = raw.split(whereSeparator: { $0.isNewline })
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty && !$0.hasPrefix("ADBH_PID:") }
