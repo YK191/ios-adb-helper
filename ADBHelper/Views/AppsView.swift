@@ -274,6 +274,7 @@ struct AppsView: View {
             }
         }
     }
+}
 
     /// 位置选好后：先 apply 设置位置，再安装，安装后 finish 核验/恢复。
     private func startInstall(appType: Int) {
