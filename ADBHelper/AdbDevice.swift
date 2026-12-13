@@ -496,8 +496,9 @@ final class AdbDevice: ObservableObject {
         return result
     }
 
-    func shell(_ command: String, completion: @escaping (Result<String, Error>) -> Void) {
-        perform({ try self.shellText(command) }, completion: completion)
+    func shell(_ command: String, timeout: Double = 30,
+               completion: @escaping (Result<String, Error>) -> Void) {
+        perform({ try self.shellText(command, timeout: timeout) }, completion: completion)
     }
 
     func logcat(lines: Int, completion: @escaping (Result<String, Error>) -> Void) {

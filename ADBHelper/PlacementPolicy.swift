@@ -1,32 +1,21 @@
 import Foundation
 
-/// 小鹏车机「首次安装选择位置」支持（移植自 XPHelper 2.7）。
+/// 小鹏车机安装位置设置 + X-Pad 静默安装（完整移植 XpCarCrate）。
 ///
-/// 通过 ADB 把 placement.dex 推到设备，再用 app_process 以 system 身份
-/// 反射调用小鹏隐藏 API：
-///   - appType 8  = X-Pad（默认安装位置）
-///   - appType 0  = 桌面
-/// 安装前 snapshot + apply，安装完成后 finish（安装成功则保留，取消则恢复）。
+/// 流程：placement snapshot → apply（appType）→ X-Pad 身份 session 安装 →
+/// placement finish（装上则保留，取消则恢复）→ verify 核验分类。
+/// - appType 8 = X-Pad（默认安装位置）
+/// - appType 0 = 桌面
+/// snapshot 输出为裸 JSON（XpCarCrate 协议，无前缀）。
 enum InstallPlacement {
-    static let remoteDex = "/data/local/tmp/adbhelper-placement.dex"
-    static let pkg = "adbhelper"
+    static let placementDex = "/data/local/tmp/adbhelper-placement.dex"
+    static let installerDex = "/data/local/tmp/adbhelper-installer.dex"
 
     struct Snapshot {
         let packageName: String
         let type: Int
         let original: String
         let prepared: String
-
-        var json: String {
-            func q(_ s: String) -> String {
-                let escaped = s.replacingOccurrences(of: "\\", with: "\\\\")
-                    .replacingOccurrences(of: "\"", with: "\\\"")
-                    .replacingOccurrences(of: "\n", with: "\\n")
-                    .replacingOccurrences(of: "\r", with: "\\r")
-                return "\"\(escaped)\""
-            }
-            return "{\"packageName\":\(q(packageName)),\"type\":\(type),\"original\":\(q(original)),\"prepared\":\(q(prepared))}"
-        }
 
         init(packageName: String, type: Int, original: String, prepared: String) {
             self.packageName = packageName
@@ -49,13 +38,12 @@ enum InstallPlacement {
         }
     }
 
-    /// 仅当品牌（ro.product.brand）精确为 XPENG 时触发。
+    /// 仅当品牌精确为 XPENG 时触发
     static func isXPeng(brand: String?) -> Bool {
         guard let brand = brand?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
         return brand.uppercased() == "XPENG"
     }
 
-    /// 包名是否允许选择安装位置（与小鹏规则一致，排除系统/受保护包）
     static func canChooseLocation(_ package: String) -> Bool {
         let pattern = #"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$"#
         guard NSPredicate(format: "SELF MATCHES %@", pattern).evaluate(with: package) else { return false }
@@ -65,48 +53,61 @@ enum InstallPlacement {
 
     // MARK: - Commands
 
-    private static func shellQuote(_ s: String) -> String {
+    static func shellQuote(_ s: String) -> String {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    private static func runCommand(_ action: String, snapshot: Snapshot? = nil) -> String {
-        var cmd = "CLASSPATH=\(shellQuote(remoteDex)) app_process /system/bin PlacementPolicy \(action) \(shellQuote(snapshot?.packageName ?? "")) \(snapshot?.type ?? 0)"
+    private static func placementCommand(_ action: String, snapshot: Snapshot? = nil) -> String {
+        var cmd = "CLASSPATH=\(shellQuote(placementDex)) app_process /system/bin PlacementPolicy "
+            + "\(action) \(shellQuote(snapshot?.packageName ?? "")) \(snapshot?.type ?? 0)"
         if let s = snapshot, action == "apply" || action == "finish" {
             cmd += " \(shellQuote(s.original)) \(shellQuote(s.prepared))"
         }
         return cmd
     }
 
-    /// 把 dex 推到设备并 chmod 600。
+    /// push 两个 dex 并授权（installer.dex 需要 X-Pad 身份可读）。
     static func stage(_ device: AdbDevice, completion: @escaping (Result<Void, Error>) -> Void) {
-        guard let dex = Data(base64Encoded: PlacementDexData.base64) else {
-            completion(.failure(AdbError.protocolError("内置安装位置组件损坏")))
+        guard let pdex = Data(base64Encoded: PlacementDexData.base64),
+              let idex = Data(base64Encoded: InstallerDexData.base64) else {
+            completion(.failure(AdbError.protocolError("内置安装组件损坏")))
             return
         }
-        let temp = FileManager.default.temporaryDirectory
-            .appendingPathComponent("adbhelper-placement-\(UUID().uuidString).dex")
+        let tmp = FileManager.default.temporaryDirectory
+        let ptmp = tmp.appendingPathComponent("p-\(UUID().uuidString).dex")
+        let itmp = tmp.appendingPathComponent("i-\(UUID().uuidString).dex")
         do {
-            try dex.write(to: temp)
-        } catch {
-            completion(.failure(error))
-            return
-        }
-        device.pushFile(from: temp, to: remoteDex) { result in
-            try? FileManager.default.removeItem(at: temp)
-            switch result {
-            case .failure(let e): completion(.failure(e))
-            case .success:
-                device.shell("chmod 600 \(remoteDex)") { r in
-                    switch r {
-                    case .success: completion(.success(()))
-                    case .failure(let e): completion(.failure(e))
+            try pdex.write(to: ptmp)
+            try idex.write(to: itmp)
+        } catch { completion(.failure(error)); return }
+
+        device.pushFile(from: ptmp, to: placementDex) { r1 in
+            try? FileManager.default.removeItem(at: ptmp)
+            guard case .success = r1 else {
+                completion(.failure(r1.failure!)); return
+            }
+            device.pushFile(from: itmp, to: installerDex) { r2 in
+                try? FileManager.default.removeItem(at: itmp)
+                guard case .success = r2 else {
+                    completion(.failure(r2.failure!)); return
+                }
+                device.shell("chmod 644 \(placementDex) \(installerDex)") { _ in
+                    // 检测 run-as com.xp.xpad 是否可用（X-Pad 可调试才行）
+                    device.shell("run-as com.xp.xpad id") { runas in
+                        switch runas {
+                        case .success(let out) where out.contains("uid="):
+                            completion(.success(()))
+                        default:
+                            completion(.failure(AdbError.device(
+                                "run-as com.xp.xpad 不可用（X-Pad 非调试模式），无法静默安装。输出：\(runas.map { _ in "" } ?? "")")))
+                        }
                     }
                 }
             }
         }
     }
 
-    /// 安装前：快照当前配置 → 应用目标位置。返回 snapshot 供安装后 finish。
+    /// 安装前：快照当前配置 → 应用目标位置。
     static func apply(_ device: AdbDevice, package: String, type: Int,
                       completion: @escaping (Result<Snapshot, Error>) -> Void) {
         stage(device) { result in
@@ -114,23 +115,20 @@ enum InstallPlacement {
             case .failure(let e): completion(.failure(e)); return
             case .success: break
             }
-            let cmd = runCommand("snapshot", snapshot: Snapshot(
-                packageName: package, type: type, original: "", prepared: ""))
-            device.shell(cmd) { result in
+            device.shell(placementCommand("snapshot", snapshot: Snapshot(
+                packageName: package, type: type, original: "", prepared: ""))) { result in
                 switch result {
                 case .failure(let e): completion(.failure(e)); return
                 case .success(let text):
-                    guard let marker = text.range(of: "PLACEMENT_SNAPSHOT=") else {
+                    // XpCarCrate 协议：snapshot 输出为裸 JSON
+                    let line = text.split(whereSeparator: { $0.isNewline })
+                        .reversed().first { $0.contains("\"prepared\"") }
+                        .map(String.init) ?? ""
+                    guard let snap = Snapshot(json: line) else {
                         completion(.failure(AdbError.device("读取安装位置快照失败：\(AdbDevice.clean(for: text))")))
                         return
                     }
-                    let tail = String(text[marker.upperBound...])
-                    let line = tail.split(whereSeparator: { $0.isNewline }).first.map(String.init) ?? ""
-                    guard let snap = Snapshot(json: line) else {
-                        completion(.failure(AdbError.device("安装位置快照无效：\(line)")))
-                        return
-                    }
-                    device.shell(runCommand("apply", snapshot: snap)) { applyResult in
+                    device.shell(placementCommand("apply", snapshot: snap)) { applyResult in
                         switch applyResult {
                         case .success(let out) where out.contains("PLACEMENT_APPLIED"):
                             completion(.success(snap))
@@ -145,38 +143,32 @@ enum InstallPlacement {
         }
     }
 
-    /// 安装后：finish（成功保留位置，取消则恢复），再 verify。
+    /// 安装后：finish（装上则保留，取消则恢复）。
     static func finish(_ device: AdbDevice, snapshot: Snapshot,
                        completion: @escaping (Result<String, Error>) -> Void) {
-        stage(device) { result in
-            switch result {
+        device.shell(placementCommand("finish", snapshot: snapshot)) { finishResult in
+            switch finishResult {
             case .failure(let e): completion(.failure(e)); return
-            case .success: break
-            }
-            device.shell(runCommand("finish", snapshot: snapshot)) { finishResult in
-                switch finishResult {
-                case .failure(let e): completion(.failure(e)); return
-                case .success(let out):
-                    let ok = out.contains("PLACEMENT_RETAINED_INSTALLED")
-                        || out.contains("PLACEMENT_RESTORED")
-                        || out.contains("PLACEMENT_NEUTRALIZED_RECORD_REMAINS")
-                    guard ok else {
-                        completion(.failure(AdbError.device("安装位置收尾失败：\(AdbDevice.clean(for: out))")))
-                        return
-                    }
-                    if out.contains("PLACEMENT_RETAINED_INSTALLED") {
-                        device.shell(runCommand("verify", snapshot: snapshot)) { verifyResult in
-                            switch verifyResult {
-                            case .success(let v) where v.contains("PLACEMENT_VERIFIED"):
-                                completion(.success("已安装到\(snapshot.type == 0 ? "桌面" : "X-Pad")"))
-                            case .success(let v):
-                                completion(.success("安装完成，位置核验：\(AdbDevice.clean(for: v))"))
-                            case .failure(let e): completion(.failure(e))
-                            }
+            case .success(let out):
+                let installed = out.contains("PLACEMENT_RETAINED_INSTALLED")
+                let restored = out.contains("PLACEMENT_RESTORED")
+                    || out.contains("PLACEMENT_NEUTRALIZED_RECORD_REMAINS")
+                guard installed || restored else {
+                    completion(.failure(AdbError.device("安装位置收尾失败：\(AdbDevice.clean(for: out))")))
+                    return
+                }
+                if installed {
+                    device.shell(placementCommand("verify", snapshot: snapshot)) { verifyResult in
+                        switch verifyResult {
+                        case .success(let v) where v.contains("PLACEMENT_VERIFIED"):
+                            completion(.success("已安装到\(snapshot.type == 0 ? "桌面" : "X-Pad")"))
+                        case .success(let v):
+                            completion(.success("安装完成（分类核验：\(AdbDevice.clean(for: v))）"))
+                        case .failure(let e): completion(.failure(e))
                         }
-                    } else {
-                        completion(.success("安装已取消，原安装位置已恢复"))
                     }
+                } else {
+                    completion(.failure(AdbError.device("应用未在 X-Pad 空间安装成功，位置已恢复原配置")))
                 }
             }
         }
