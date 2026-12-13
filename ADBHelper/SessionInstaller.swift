@@ -133,7 +133,7 @@ enum SessionInstaller {
                              timeout: 60) { result in
                     device.shell("rm -rf \(dir)") { _ in
                         switch result {
-                        case .failure(let e): completion(.failure(AdbError.device(e)))
+                        case .failure(let e): completion(.failure(e))
                         case .success(let state):
                             guard let name = state.packageName, !name.isEmpty else {
                                 completion(.failure(AdbError.device(
@@ -165,7 +165,7 @@ enum SessionInstaller {
                     progress?(0.9)
                     device.shell("rm -rf \(dir)") { _ in
                         switch result {
-                        case .failure(let e): completion(.failure(AdbError.device(e)))
+                        case .failure(let e): completion(.failure(e))
                         case .success(let state):
                             // PackageInstaller 约定 status -1 = SUCCESS
                             if let status = state.status, status == -1 {
