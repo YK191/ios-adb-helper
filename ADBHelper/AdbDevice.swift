@@ -885,9 +885,10 @@ final class AdbDevice: ObservableObject {
         return result.sorted { $0.name < $1.name }
     }
 
-    func pushFile(from url: URL, to remotePath: String, completion: @escaping (Result<String, Error>) -> Void) {
+    func pushFile(from url: URL, to remotePath: String, progress: ((Double) -> Void)? = nil,
+                  completion: @escaping (Result<String, Error>) -> Void) {
         perform({
-            try self.pushFileSync(from: url, to: remotePath)
+            try self.pushFileSync(from: url, to: remotePath, progress: progress)
             return "已上传 \(remotePath)"
         }, completion: completion)
     }
@@ -1048,10 +1049,14 @@ final class AdbDevice: ObservableObject {
     }
 
     /// 安装设备上已有的 APK（跳过上传）。
-    func installApk(atRemote remote: String, completion: @escaping (Result<String, Error>) -> Void) {
+    /// 安装设备上已有的 APK。installer 非 nil 时用 -i 指定安装来源
+    /// （com.xp.xpad → 应用归入 X-Pad），shell 身份静默安装，不弹车机确认。
+    func installApk(atRemote remote: String, installer: String? = nil,
+                    completion: @escaping (Result<String, Error>) -> Void) {
         perform({
             defer { _ = try? self.shellText("rm -f \(remote)", timeout: 10) }
-            let output = try self.shellText("pm install -r \(remote)", timeout: 180)
+            let flag = installer.map { "-i \($0) " } ?? ""
+            let output = try self.shellText("pm install -r \(flag)\(remote)", timeout: 300)
             if output.localizedCaseInsensitiveContains("success") { return output }
             throw AdbError.device(output.trimmingCharacters(in: .whitespacesAndNewlines))
         }, completion: completion)

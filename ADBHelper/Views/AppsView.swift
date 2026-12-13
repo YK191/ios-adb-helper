@@ -231,45 +231,67 @@ struct AppsView: View {
             if scoped { url.stopAccessingSecurityScopedResource() }
             return
         }
-        model.notify("正在上传并识别安装包…")
+        model.notify("正在上传安装包…")
         let remote = "/data/local/tmp/adbhelper-app-\(UUID().uuidString).apk"
-        model.device.pushFile(from: url, to: remote) { [self] pushResult in
+        // run-as 可用性与上传并行，省一次往返
+        var runAsOK: Result<Void, Error>?
+        SessionInstaller.runAsAvailable(model.device) { runasResult in
+            runAsOK = runasResult
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.doubleValue ?? 0
+        model.device.pushFile(from: url, to: remote, progress: { fraction in
+            DispatchQueue.main.async {
+                installProgress = min(fraction * 0.5, 0.5) // 上传占 0–50%
+            }
+        }) { [self] pushResult in
             if scoped { url.stopAccessingSecurityScopedResource() }
             switch pushResult {
             case .failure(let e):
                 DispatchQueue.main.async { model.notify("上传失败：\(e.localizedDescription)") }
                 return
             case .success:
-                // 权限确保 X-Pad 身份可读
+                // 权限确保可读
                 model.device.shell("chmod 644 \(remote)") { _ in
-                    // 先检测 run-as com.xp.xpad 是否可用，不可用立即回退，避免干等
-                    SessionInstaller.runAsAvailable(model.device) { runasResult in
-                        if case .failure(let e) = runasResult {
+                    DispatchQueue.main.async {
+                        installProgress = 0.6
+                        model.notify("正在识别包名…")
+                    }
+                    // 检测此刻应该已完成（并行）；仍未完成则等它
+                    func proceed(_ runas: Result<Void, Error>?) {
+                        guard let runas = runas else {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { proceed(runAsOK) }
+                            return
+                        }
+                        if case .failure(let e) = runas {
                             DispatchQueue.main.async {
                                 model.notify("X-Pad 静默安装不可用：\(e.localizedDescription)；改用普通安装")
-                                performInstall(remote: remote, package: "", snapshot: nil)
+                                installProgress = nil
+                                performInstall(remote: remote, package: nil, snapshot: nil)
                             }
                             return
                         }
                         SessionInstaller.inspect(model.device, apkPath: remote) { inspectResult in
-                        DispatchQueue.main.async {
-                            switch inspectResult {
-                            case .failure(let e):
-                                model.notify("无法读取 APK 包名：\(e.localizedDescription)")
-                                model.device.shell("rm -f \(remote)") { _ in }
-                            case .success(let package):
-                                let brand = self.model.deviceInfo["ro.product.brand"]
-                                let isXPeng = InstallPlacement.isXPeng(brand: brand)
-                                let installed = self.apps.contains { $0.packageName == package }
-                                if isXPeng, !installed, InstallPlacement.canChooseLocation(package) {
-                                    pendingInstall = (remote, package)
-                                    showLocationPicker = true
-                                } else {
-                                    performInstall(remote: remote, package: package, snapshot: nil)
+                            DispatchQueue.main.async { [self] in
+                                installProgress = nil
+                                switch inspectResult {
+                                case .failure(let e):
+                                    model.notify("无法读取 APK 包名：\(e.localizedDescription)")
+                                    model.device.shell("rm -f \(remote)") { _ in }
+                                case .success(let package):
+                                    let brand = self.model.deviceInfo["ro.product.brand"]
+                                    let isXPeng = InstallPlacement.isXPeng(brand: brand)
+                                    let installed = self.apps.contains { $0.packageName == package }
+                                    if isXPeng, !installed, InstallPlacement.canChooseLocation(package) {
+                                        pendingInstall = (remote, package)
+                                        showLocationPicker = true
+                                    } else {
+                                        performInstall(remote: remote, package: package, snapshot: nil)
+                                    }
                                 }
                             }
                         }
                     }
+                    proceed(runAsOK)
                 }
             }
         }
@@ -296,30 +318,14 @@ struct AppsView: View {
         }
     }
 
-    /// 真正执行安装：X-Pad 身份静默 session 安装（不需要车机确认）。
-    /// package 为空表示 run-as 不可用，回退为普通 pm install（装到默认位置）。
-    private func performInstall(remote: String, package: String, snapshot: InstallPlacement.Snapshot?) {
+    /// 真正执行安装：静默 pm install（无需车机确认）。
+    /// package 非 nil 时指定安装来源 com.xp.xpad（应用归 X-Pad）；
+    /// package 为 nil 表示 run-as 不可用，普通安装到默认位置。
+    private func performInstall(remote: String, package: String?, snapshot: InstallPlacement.Snapshot?) {
         installProgress = 0
-        if package.isEmpty {
-            model.notify("正在普通安装（将安装到默认位置）…")
-            model.device.installApk(atRemote: remote) { [self] result in
-                DispatchQueue.main.async { [self] in
-                    model.device.shell("rm -f \(remote)") { _ in }
-                    installProgress = nil
-                    switch result {
-                    case .failure(let e): model.notify(e.localizedDescription)
-                    case .success: model.notify("安装完成"); self.load()
-                    }
-                }
-            }
-            return
-        }
+        let installer = package != nil ? "com.xp.xpad" : nil
         model.notify("正在安装（无需在车机操作）…")
-        SessionInstaller.install(model.device, apkPath: remote,
-                                 isNew: snapshot != nil,
-                                 progress: { v in
-                                    DispatchQueue.main.async { installProgress = v }
-                                 }) { [self] result in
+        model.device.installApk(atRemote: remote, installer: installer) { [self] result in
             DispatchQueue.main.async { [self] in
                 model.device.shell("rm -f \(remote)") { _ in }
                 installProgress = nil
@@ -327,7 +333,7 @@ struct AppsView: View {
                 case .failure(let error):
                     model.notify(error.localizedDescription)
                     if let snap = snapshot { InstallPlacement.finish(model.device, snapshot: snap) { _ in } }
-                case .success(let msg):
+                case .success:
                     if let snap = snapshot {
                         InstallPlacement.finish(model.device, snapshot: snap) { finishResult in
                             DispatchQueue.main.async {
@@ -341,7 +347,7 @@ struct AppsView: View {
                             }
                         }
                     } else {
-                        model.notify("安装完成 · \(msg)")
+                        model.notify("安装完成")
                         self.load()
                     }
                 }
