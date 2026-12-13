@@ -74,7 +74,7 @@ xcodebuild -project ADBHelper.xcodeproj -scheme ADBHelper \
 - **录像**用系统自带的 `screenrecord`：跑在一个常开的 adb shell 通道里（`exec screenrecord`），停止时发送 `SIGINT`，让它把 MP4 的 moov 写完再退出，然后通过 sync 协议拉回本机。默认分辨率启动失败会自动降级到 `--size 1280x720`，临时目录不可写会退到 `/sdcard`；拉取完成后**立即删除设备端文件**，下次连接还会清理历史残留。
 - 录像**不含声音**，系统限制单段最长约 180 秒；停止后自动存相册，相册权限被拒时保留在「文件」App。
 - **文件下载**拉回后存进 App 文档目录，该目录在「文件 App → 我的 iPhone → ADB 助手」中可见，可直接查看和管理。
-- **小鹏安装位置**：品牌 / 制造商为 xiaopeng、xpeng 或「小鹏」时，首次安装车上没有的应用会弹窗选择 X-Pad（默认）或车机桌面；覆盖安装不触发。实现移植自 [XPHelper](https://github.com/Kasugano-Soras/XPHelper)：通过 ADB 把 placement.dex 推到设备，用 `app_process` 反射调用小鹏隐藏 API 设置 `appType`（0=X-Pad，8=桌面），安装后核验并保留位置，取消则自动恢复原配置。受系统限制，仅新安装时可选位置。
+- **小鹏安装位置**：品牌（ro.product.brand）精确为 XPENG 时，首次安装车上没有的应用会弹窗选择 X-Pad（默认）或车机桌面；覆盖安装不触发。实现移植自 [XPHelper](https://github.com/Kasugano-Soras/XPHelper)：通过 ADB 把 placement.dex 推到设备，用 `app_process` 反射调用小鹏隐藏 API 设置 `appType`（0=X-Pad，8=桌面），安装后核验并保留位置，取消则自动恢复原配置。受系统限制，仅新安装时可选位置。
 - 终端使用只读 `UITextView` 渲染富文本，命令与输出分色，支持长按拖选任意内容复制。
 - 所有 ADB 操作在一条串行队列上跑，多路复用按 `localId` 分发，兼容部分 ROM 的 OKAY 参数顺序差异。
 
