@@ -1,8 +1,9 @@
 import Foundation
 
-/// X-Pad 静默安装（XpCarCrate 方案）：run-as com.xp.xpad + PackageInstaller session，
-/// setRequireUserAction 关闭用户确认，全程 ADB 完成。
-/// 安装归属由 com.xp.xpad 身份决定（装进 X-Pad 空间）。
+/// X-Pad 静默安装（XpCarCrate 方案）：
+///   CLASSPATH=<installer.dex> run-as com.xp.xpad app_process /system/bin CarSessionInstaller ...
+/// 以 com.xp.xpad 应用身份创建 PackageInstaller session，setRequireUserAction 关闭确认。
+/// 前提：com.xp.xpad 可调试（run-as 可用）。
 enum SessionInstaller {
     static let dexRemote = InstallPlacement.installerDex
 
@@ -16,121 +17,166 @@ enum SessionInstaller {
         let message: String?
     }
 
-    /// 前置：dex 已由 InstallPlacement.stage 推好，这里只做 appops 授权。
-    static func prepare(_ device: AdbDevice, completion: @escaping (Result<Void, Error>) -> Void) {
-        device.shell("run-as com.xp.xpad appops set com.xp.xpad REQUEST_INSTALL_PACKAGES allow") { result in
+    /// push installer.dex（幂等，一次会话只推一次）并授权。
+    static func ensureDex(_ device: AdbDevice, completion: @escaping (Result<Void, Error>) -> Void) {
+        guard let dex = Data(base64Encoded: InstallerDexData.base64) else {
+            completion(.failure(AdbError.protocolError("内置安装组件损坏")))
+            return
+        }
+        let temp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("i-\(UUID().uuidString).dex")
+        do { try dex.write(to: temp) } catch {
+            completion(.failure(error)); return
+        }
+        device.pushFile(from: temp, to: dexRemote) { result in
+            try? FileManager.default.removeItem(at: temp)
             switch result {
-            case .failure(let e): completion(.failure(e))
-            case .success: completion(.success(()))
+            case .failure(let e): completion(.failure(e)); return
+            case .success:
+                device.shell("chmod 644 \(dexRemote)") { _ in
+                    device.shell("run-as com.xp.xpad appops set com.xp.xpad REQUEST_INSTALL_PACKAGES allow") { _ in
+                        completion(.success(()))
+                    }
+                }
             }
         }
     }
 
-    /// 轮询 state.json（installer.dex 写出，含最终 status/message）。
-    private static func pollState(_ device: AdbDevice, dir: String,
-                                  timeout: Double,
-                                  progress: ((Double) -> Void)?,
-                                  completion: @escaping (Result<State, Error>) -> Void) {
-        let deadline = Date().addingTimeInterval(timeout)
-        func tick(_ attempts: Int) {
-            device.shell("cat \(dir)/state.json 2>/dev/null || echo __NONE__") { result in
+    /// 检测 run-as com.xp.xpad 是否可用。
+    static func runAsAvailable(_ device: AdbDevice, completion: @escaping (Result<Void, Error>) -> Void) {
+        device.shell("run-as com.xp.xpad id", timeout: 10) { result in
+            switch result {
+            case .success(let out) where out.contains("uid="):
+                completion(.success(()))
+            case .success(let out):
+                completion(.failure(AdbError.device("run-as 不可用（X-Pad 非调试模式）：\(AdbDevice.clean(for: out))")))
+            case .failure(let e):
+                completion(.failure(AdbError.device("run-as 不可用（X-Pad 非调试模式）：\(e.localizedDescription)")))
+            }
+        }
+    }
+
+    /// 读 state.json（短时间内重试，app_process 返回后即应存在）。
+    private static func readState(_ device: AdbDevice, dir: String,
+                                  completion: @escaping (Result<State, String>) -> Void) {
+        var attempts = 0
+        func tick() {
+            device.shell("cat \(dir)/state.json 2>/dev/null || echo __NONE__", timeout: 10) { result in
                 var text = ""
                 if case .success(let out) = result { text = out }
-                if text.contains("__NONE__") || !text.contains("{") {
-                    if Date() > deadline {
-                        completion(.failure(AdbError.device("安装超时，未收到安装器状态")))
-                    } else if attempts < 200 {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { tick(attempts + 1) }
-                    } else {
-                        completion(.failure(AdbError.device("安装超时")))
-                    }
-                    return
-                }
-                guard let data = text.data(using: .utf8),
-                      let state = try? JSONDecoder().decode(State.self, from: data) else {
-                    completion(.failure(AdbError.device("安装器状态异常：\(AdbDevice.clean(for: text))")))
-                    return
-                }
-                if let phase = state.phase {
-                    if phase == "created" { progress?(0.4) }
-                    else if phase == "waiting" { progress?(0.7) }
-                }
-                if state.status != nil {
+                if !text.contains("__NONE__"), text.contains("{"),
+                   let data = text.data(using: .utf8),
+                   let state = try? JSONDecoder().decode(State.self, from: data) {
                     completion(.success(state))
                     return
                 }
-                if Date() > deadline {
-                    completion(.failure(AdbError.device("安装超时，停在阶段 \(state.phase ?? "?")")))
+                attempts += 1
+                if attempts >= 4 { // 约 2 秒
+                    let detail = text.contains("__NONE__") ? "未产生状态文件" : AdbDevice.clean(for: text)
+                    completion(.failure(detail))
                 } else {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { tick(attempts + 1) }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { tick() }
                 }
             }
         }
-        tick(0)
+        tick()
     }
 
+    /// 以 X-Pad 身份运行 installer.dex。
     private static func runInstaller(_ device: AdbDevice, action: String, dir: String,
-                                     apk: String?, mode: String?, timeout: Double,
-                                     progress: ((Double) -> Void)?,
-                                     completion: @escaping (Result<State, Error>) -> Void) {
-        var cmd = "run-as com.xp.xpad /system/bin/app_process /system/bin CarSessionInstaller "
+                                     apk: String?, mode: String?,
+                                     timeout: Double,
+                                     completion: @escaping (Result<State, String>) -> Void) {
+        var cmd = "CLASSPATH=\(AdbDevice.shellQuote(dexRemote)) run-as com.xp.xpad "
+            + "/system/bin/app_process /system/bin CarSessionInstaller "
             + action + " " + AdbDevice.shellQuote(dir)
         if let apk = apk {
             cmd += " " + AdbDevice.shellQuote(apk) + " " + (mode ?? "update")
         }
-        prepare(device) { prepResult in
-            switch prepResult {
+        device.shell(cmd, timeout: timeout) { runResult in
+            switch runResult {
+            case .failure(let e):
+                completion(.failure("命令执行失败：\(e.localizedDescription)"))
+            case .success(let out):
+                // inspect/install 失败时 stderr 会混入输出；先读 state，没有再判输出
+                readState(device, dir: dir) { stateResult in
+                    switch stateResult {
+                    case .success(let state):
+                        completion(.success(state))
+                    case .failure(let detail):
+                        let cleaned = AdbDevice.clean(for: out)
+                        if cleaned.isEmpty {
+                            completion(.failure(detail))
+                        } else if cleaned.contains("run-as:") || cleaned.contains("not debuggable")
+                                    || cleaned.contains("ClassNotFound") || cleaned.contains("Error") {
+                            completion(.failure(cleaned))
+                        } else {
+                            completion(.failure("\(detail)；输出：\(cleaned)"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 设备端解析 APK 包名（PackageParser.parseApkLite）。
+    static func inspect(_ device: AdbDevice, apkPath: String,
+                        completion: @escaping (Result<String, Error>) -> Void) {
+        ensureDex(device) { dexResult in
+            switch dexResult {
             case .failure(let e): completion(.failure(e)); return
             case .success: break
             }
-            // installer.dex 的 commit 是异步的，回调线程写完 state.json 才退出；
-            // shell 等待它执行完毕即可，超时则交由 pollState 兜底。
-            device.shell(cmd, timeout: timeout) { runResult in
-                pollState(device, dir: dir, timeout: 30, progress: progress) { state in
-                    device.shell("rm -rf \(dir)") { _ in completion(state) }
-                }
-            }
-        }
-    }
-
-    /// 设备端解析 APK 包名（PackageParser.parseApkLite，可靠）。
-    static func inspect(_ device: AdbDevice, apkPath: String,
-                        completion: @escaping (Result<String, Error>) -> Void) {
-        let dir = "/data/local/tmp/adbhelper-inspect-\(UUID().uuidString)"
-        device.shell("mkdir -p \(dir) && chmod 700 \(dir)") { _ in
-            runInstaller(device, action: "inspect", dir: dir, apk: apkPath, mode: "new",
-                         timeout: 60, progress: nil) { result in
-                switch result {
-                case .failure(let e): completion(.failure(e)); return
-                case .success(let state):
-                    guard let name = state.packageName, !name.isEmpty else {
-                        completion(.failure(AdbError.device("设备端未能解析包名：\(state.message ?? "无信息")")))
-                        return
+            let dir = "/data/local/tmp/adbhelper-inspect-\(UUID().uuidString)"
+            device.shell("mkdir -p \(dir) && chmod 700 \(dir)") { _ in
+                runInstaller(device, action: "inspect", dir: dir, apk: apkPath, mode: "new",
+                             timeout: 60) { result in
+                    device.shell("rm -rf \(dir)") { _ in
+                        switch result {
+                        case .failure(let e): completion(.failure(AdbError.device(e)))
+                        case .success(let state):
+                            guard let name = state.packageName, !name.isEmpty else {
+                                completion(.failure(AdbError.device(
+                                    "设备端未能解析包名：\(state.message ?? "无信息")")))
+                                return
+                            }
+                            completion(.success(name))
+                        }
                     }
-                    completion(.success(name))
                 }
             }
         }
     }
 
-    /// 静默安装到 X-Pad 空间。isNew=true 要求包未安装（XpCarCrate 的 new 语义）。
+    /// 静默安装到 X-Pad 空间。isNew=true 要求包未安装。
     static func install(_ device: AdbDevice, apkPath: String, isNew: Bool,
                         progress: ((Double) -> Void)? = nil,
                         completion: @escaping (Result<String, Error>) -> Void) {
-        let dir = "/data/local/tmp/adbhelper-install-\(UUID().uuidString)"
-        device.shell("mkdir -p \(dir) && chmod 700 \(dir)") { _ in
-            runInstaller(device, action: "install", dir: dir, apk: apkPath,
-                         mode: isNew ? "new" : "update", timeout: 600,
-                         progress: progress) { result in
-                switch result {
-                case .failure(let e): completion(.failure(e)); return
-                case .success(let state):
-                    // PackageInstaller 约定：status -1 = SUCCESS
-                    if let status = state.status, status == -1 {
-                        completion(.success(state.message?.isEmpty == false ? state.message! : "安装成功"))
-                    } else {
-                        let code = state.status ?? -999
-                        completion(.failure(AdbError.device("安装失败（\(code)）：\(state.message ?? "未知错误")")))
+        ensureDex(device) { dexResult in
+            switch dexResult {
+            case .failure(let e): completion(.failure(e)); return
+            case .success: break
+            }
+            let dir = "/data/local/tmp/adbhelper-install-\(UUID().uuidString)"
+            device.shell("mkdir -p \(dir) && chmod 700 \(dir)") { _ in
+                progress?(0.15)
+                runInstaller(device, action: "install", dir: dir, apk: apkPath,
+                             mode: isNew ? "new" : "update", timeout: 600) { result in
+                    progress?(0.9)
+                    device.shell("rm -rf \(dir)") { _ in
+                        switch result {
+                        case .failure(let e): completion(.failure(AdbError.device(e)))
+                        case .success(let state):
+                            // PackageInstaller 约定 status -1 = SUCCESS
+                            if let status = state.status, status == -1 {
+                                progress?(1)
+                                completion(.success(state.message?.isEmpty == false ? state.message! : "安装成功"))
+                            } else {
+                                let code = state.status ?? -999
+                                completion(.failure(AdbError.device(
+                                    "安装失败（\(code)）：\(state.message ?? "未知错误")")))
+                            }
+                        }
                     }
                 }
             }

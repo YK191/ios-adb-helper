@@ -1043,6 +1043,16 @@ final class AdbDevice: ObservableObject {
         "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
+    /// 安装设备上已有的 APK（跳过上传）。
+    func installApk(atRemote remote: String, completion: @escaping (Result<String, Error>) -> Void) {
+        perform({
+            defer { _ = try? self.shellText("rm -f \(remote)", timeout: 10) }
+            let output = try self.shellText("pm install -r \(remote)", timeout: 180)
+            if output.localizedCaseInsensitiveContains("success") { return output }
+            throw AdbError.device(output.trimmingCharacters(in: .whitespacesAndNewlines))
+        }, completion: completion)
+    }
+
     func installApk(from url: URL, completion: @escaping (Result<String, Error>) -> Void) {
         installApk(from: url, progress: nil, completion: completion)
     }

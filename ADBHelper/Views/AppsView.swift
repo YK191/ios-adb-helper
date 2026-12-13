@@ -242,7 +242,16 @@ struct AppsView: View {
             case .success:
                 // 权限确保 X-Pad 身份可读
                 model.device.shell("chmod 644 \(remote)") { _ in
-                    SessionInstaller.inspect(model.device, apkPath: remote) { inspectResult in
+                    // 先检测 run-as com.xp.xpad 是否可用，不可用立即回退，避免干等
+                    SessionInstaller.runAsAvailable(model.device) { runasResult in
+                        if case .failure(let e) = runasResult {
+                            DispatchQueue.main.async {
+                                model.notify("X-Pad 静默安装不可用：\(e.localizedDescription)；改用普通安装")
+                                performInstall(remote: remote, package: "", snapshot: nil)
+                            }
+                            return
+                        }
+                        SessionInstaller.inspect(model.device, apkPath: remote) { inspectResult in
                         DispatchQueue.main.async {
                             switch inspectResult {
                             case .failure(let e):
@@ -287,16 +296,31 @@ struct AppsView: View {
     }
 
     /// 真正执行安装：X-Pad 身份静默 session 安装（不需要车机确认）。
+    /// package 为空表示 run-as 不可用，回退为普通 pm install（装到默认位置）。
     private func performInstall(remote: String, package: String, snapshot: InstallPlacement.Snapshot?) {
         installProgress = 0
+        if package.isEmpty {
+            model.notify("正在普通安装（将安装到默认位置）…")
+            model.device.installApk(atRemote: remote) { [self] result in
+                DispatchQueue.main.async { [self] in
+                    model.device.shell("rm -f \(remote)") { _ in }
+                    installProgress = nil
+                    switch result {
+                    case .failure(let e): model.notify(e.localizedDescription)
+                    case .success: model.notify("安装完成"); self.load()
+                    }
+                }
+            }
+            return
+        }
         model.notify("正在安装（无需在车机操作）…")
         SessionInstaller.install(model.device, apkPath: remote,
                                  isNew: snapshot != nil,
                                  progress: { v in
                                     DispatchQueue.main.async { installProgress = v }
                                  }) { [self] result in
-            model.device.shell("rm -f \(remote)") { _ in }
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [self] in
+                model.device.shell("rm -f \(remote)") { _ in }
                 installProgress = nil
                 switch result {
                 case .failure(let error):
