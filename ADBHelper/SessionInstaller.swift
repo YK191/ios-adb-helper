@@ -48,6 +48,54 @@ enum SessionInstaller {
         }
     }
 
+    /// 用 installer.dex 的 inspect 动作在设备端解析 APK 包名（PackageParser，最可靠）。
+    static func inspect(_ device: AdbDevice, apkPath: String,
+                        completion: @escaping (Result<String, Error>) -> Void) {
+        prepare(device) { result in
+            switch result {
+            case .failure(let e): completion(.failure(e)); return
+            case .success: break
+            }
+            let dir = "/data/local/tmp/adbhelper-inspect-\(UUID().uuidString)"
+            device.shell("mkdir -p \(dir) && chmod 700 \(dir)") { _ in
+                let cmd = "run-as com.xp.xpad /system/bin/app_process /system/bin "
+                    + "CarSessionInstaller inspect \(AdbDevice.shellQuote(dir)) "
+                    + "\(AdbDevice.shellQuote(apkPath)) new"
+                device.shell(cmd) { _ in
+                    // app_process 返回时 state.json 已写好，但轮询几次更稳
+                    var attempts = 0
+                    func readState() {
+                        device.shell("cat \(dir)/state.json 2>/dev/null") { stateResult in
+                            var parsed: String?
+                            if case .success(let text) = stateResult,
+                               let data = text.data(using: .utf8),
+                               let state = try? JSONDecoder().decode(State.self, from: data),
+                               let name = state.packageName, !name.isEmpty {
+                                parsed = name
+                            }
+                            if let name = parsed {
+                                device.shell("rm -rf \(dir)") { _ in completion(.success(name)) }
+                                return
+                            }
+                            attempts += 1
+                            if attempts >= 8 {
+                                let detail: String
+                                if case .success(let t) = stateResult { detail = AdbDevice.clean(for: t) }
+                                else { detail = "无状态输出" }
+                                device.shell("rm -rf \(dir)") { _ in
+                                    completion(.failure(AdbError.device("设备端解析包名失败：\(detail)")))
+                                }
+                                return
+                            }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: readState)
+                        }
+                    }
+                    readState()
+                }
+            }
+        }
+    }
+
     /// 静默安装：app_process 以 X-Pad 身份运行 installer.dex，轮询 state.json 直到完成。
     /// - Parameters:
     ///   - apkPath: 车机上的 APK 路径
@@ -62,7 +110,17 @@ enum SessionInstaller {
             }
 
             let dir = "/data/local/tmp/adbhelper-install-\(UUID().uuidString)"
-            let setup = "mkdir -p \(dir) && chmod 700 \(dir) && echo OK"
+            // 让 X-Pad 应用身份能读到 APK：run-as 下复制到它自己的私有目录
+            let staged = "/data/data/com.xp.xpad/adbhelper-\(UUID().uuidString).apk"
+            let copyCmd = "run-as com.xp.xpad sh -c 'cat \(AdbDevice.shellQuote(apkPath)) > \(AdbDevice.shellQuote(staged)) && chmod 600 \(AdbDevice.shellQuote(staged))' && echo COPIED"
+            device.shell(copyCmd) { copyResult in
+                let effectiveApk: String
+                if case .success(let out) = copyResult, out.contains("COPIED") {
+                    effectiveApk = staged
+                } else {
+                    effectiveApk = apkPath // 回退：尝试直接读
+                }
+                let setup = "mkdir -p \(dir) && chmod 700 \(dir) && echo OK"
             device.shell(setup) { setupResult in
                 switch setupResult {
                 case .failure(let e): completion(.failure(e)); return
@@ -75,13 +133,14 @@ enum SessionInstaller {
                 let mode = isNew ? "new" : "update"
                 let cmd = "run-as com.xp.xpad /system/bin/app_process /system/bin "
                     + "CarSessionInstaller \(action) \(AdbDevice.shellQuote(dir)) "
-                    + "\(AdbDevice.shellQuote(apkPath)) \(mode)"
+                    + "\(AdbDevice.shellQuote(effectiveApk)) \(mode)"
 
                 device.shell(cmd) { _ in
                     // installer.dex 写 state.json 后进程返回；轮询它获取最终状态
                     pollState(device, dir: dir, progress: progress) { result in
-                        device.shell("rm -rf \(dir)") { _ in completion(result) }
+                        device.shell("rm -rf \(dir); rm -f \(staged)") { _ in completion(result) }
                     }
+                }
                 }
             }
         }

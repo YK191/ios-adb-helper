@@ -14,9 +14,10 @@ struct AppsView: View {
     @State private var loadToken = 0
     @State private var installProgress: Double? = nil
     /// 待安装的 APK 与解析出的包名（小鹏首次安装时才需要选位置）
-    @State private var pendingInstall: (url: URL, package: String)?
+    @State private var pendingInstall: (remote: String, package: String)?
     @State private var showLocationPicker = false
     @State private var needsScoped = false
+    @AppStorage("adb.defaultInstallLocation") private var defaultLocation = 0 // 0=桌面, 8=X-Pad
 
     private var filtered: [AppInfo] {
         let query = filter.trimmingCharacters(in: .whitespaces).lowercased()
@@ -118,8 +119,14 @@ struct AppsView: View {
                 }
             }
             .confirmationDialog("选择安装位置", isPresented: $showLocationPicker) {
-                Button("X-Pad（默认位置）") { startInstall(appType: 8) }
-                Button("车机桌面") { startInstall(appType: 0) }
+                Button("车机桌面\(defaultLocation == 0 ? "（默认）" : "")") {
+                    defaultLocation = 0
+                    startInstall(appType: 0)
+                }
+                Button("X-Pad\(defaultLocation == 8 ? "（默认）" : "")") {
+                    defaultLocation = 8
+                    startInstall(appType: 8)
+                }
                 Button("取消", role: .cancel) { pendingInstall = nil }
             } message: {
                 Text("首次安装「\(pendingInstall?.package ?? "")」选择位置。覆盖安装不会改变已有位置。")
@@ -218,33 +225,44 @@ struct AppsView: View {
         }
     }
 
-    /// 选中 APK 后：小鹏车机 + 首次安装 + 可设置位置的包 → 弹位置选择；否则直接安装。
+    /// 选中 APK：先 push 到设备（只传一次），用设备端 inspect 拿包名，再决定是否弹位置选择。
     private func handlePickedAPK(_ url: URL, scoped: Bool) {
-        defer { if !needsScoped && scoped { url.stopAccessingSecurityScopedResource() } }
-        guard model.ensureConnected() else { return }
-        let parsed = ApkMetadata.packageName(at: url)
-        let brand = model.deviceInfo["ro.product.brand"]
-        let isXPeng = InstallPlacement.isXPeng(brand: brand)
-
-        if let package = parsed, !package.isEmpty {
-            let alreadyInstalled = apps.contains { $0.packageName == package }
-            if isXPeng, !alreadyInstalled, InstallPlacement.canChooseLocation(package) {
-                needsScoped = true
-                pendingInstall = (url, package)
-                showLocationPicker = true
+        guard model.ensureConnected() else {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            return
+        }
+        model.notify("正在上传并识别安装包…")
+        let remote = "/data/local/tmp/adbhelper-app-\(UUID().uuidString).apk"
+        model.device.pushFile(from: url, to: remote) { [self] pushResult in
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            switch pushResult {
+            case .failure(let e):
+                DispatchQueue.main.async { model.notify("上传失败：\(e.localizedDescription)") }
                 return
+            case .success:
+                // 权限确保 X-Pad 身份可读
+                model.device.shell("chmod 644 \(remote)") { _ in
+                    SessionInstaller.inspect(model.device, apkPath: remote) { inspectResult in
+                        DispatchQueue.main.async {
+                            switch inspectResult {
+                            case .failure(let e):
+                                model.notify("无法读取 APK 包名：\(e.localizedDescription)")
+                                model.device.shell("rm -f \(remote)") { _ in }
+                            case .success(let package):
+                                let brand = self.model.deviceInfo["ro.product.brand"]
+                                let isXPeng = InstallPlacement.isXPeng(brand: brand)
+                                let installed = self.apps.contains { $0.packageName == package }
+                                if isXPeng, !installed, InstallPlacement.canChooseLocation(package) {
+                                    pendingInstall = (remote, package)
+                                    showLocationPicker = true
+                                } else {
+                                    performInstall(remote: remote, package: package, snapshot: nil)
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            performInstall(url, snapshot: nil, scoped: scoped)
-        } else if isXPeng {
-            // 解析失败但设备是小鹏：仍然让用户选位置，不能静默装到默认位置。
-            // 用空包名时跳过 snapshot/apply 失败提示，仅提示位置选择用于记录。
-            model.notify("未能解析 APK 包名，仍可选择目标位置")
-            needsScoped = true
-            pendingInstall = (url, "")
-            showLocationPicker = true
-        } else {
-            model.notify("无法读取 APK 包名，仍可继续安装")
-            performInstall(url, snapshot: nil, scoped: scoped)
         }
     }
 
@@ -254,79 +272,52 @@ struct AppsView: View {
         pendingInstall = nil
         installProgress = 0
         model.notify("正在设置安装位置…")
-        let url = pending.url
-        if pending.package.isEmpty {
-            model.notify("包名未知，无法通过车机接口设置位置；请改用能正确识别包名的方式来安装")
-            needsScoped = false
-            performInstall(url, snapshot: nil, scoped: true)
-            return
-        }
-        InstallPlacement.apply(model.device, package: pending.package, type: appType) { result in
+        InstallPlacement.apply(model.device, package: pending.package, type: appType) { [self] result in
             DispatchQueue.main.async {
                 switch result {
                 case .failure(let error):
                     self.installProgress = nil
-                    self.model.notify("安装位置设置失败，已取消安装：\(error.localizedDescription)")
+                    model.notify("安装位置设置失败，已取消：\(error.localizedDescription)")
+                    model.device.shell("rm -f \(pending.remote)") { _ in }
                 case .success(let snapshot):
-                    self.performInstall(url, snapshot: snapshot, scoped: true)
+                    self.performInstall(remote: pending.remote, package: pending.package, snapshot: snapshot)
                 }
             }
         }
     }
 
-    /// 真正执行安装：X-Pad 身份静默 session 安装（不需要车机确认），
-    /// snapshot 非 nil 时安装后做 finish 核验/恢复。
-    private func performInstall(_ url: URL, snapshot: InstallPlacement.Snapshot?, scoped: Bool) {
+    /// 真正执行安装：X-Pad 身份静默 session 安装（不需要车机确认）。
+    private func performInstall(remote: String, package: String, snapshot: InstallPlacement.Snapshot?) {
         installProgress = 0
-        model.notify("正在上传安装包…")
-        // 先把 APK push 到设备临时目录（run-as 的 X-Pad 身份可读 /data/local/tmp）
-        let remote = "/data/local/tmp/adbhelper-app-\(UUID().uuidString).apk"
-        model.device.pushFile(from: url, to: remote) { [self] pushResult in
-            if scoped { url.stopAccessingSecurityScopedResource() }
-            switch pushResult {
-            case .failure(let e):
-                DispatchQueue.main.async {
-                    installProgress = nil
-                    model.notify("上传失败：\(e.localizedDescription)")
+        model.notify("正在安装（无需在车机操作）…")
+        SessionInstaller.install(model.device, apkPath: remote,
+                                 isNew: snapshot != nil,
+                                 progress: { v in
+                                    DispatchQueue.main.async { installProgress = v }
+                                 }) { [self] result in
+            model.device.shell("rm -f \(remote)") { _ in }
+            DispatchQueue.main.async {
+                installProgress = nil
+                switch result {
+                case .failure(let error):
+                    model.notify(error.localizedDescription)
                     if let snap = snapshot { InstallPlacement.finish(model.device, snapshot: snap) { _ in } }
-                }
-                return
-            case .success:
-                DispatchQueue.main.async {
-                    self.model.notify("正在安装（无需在车机操作）…")
-                    SessionInstaller.install(self.model.device, apkPath: remote,
-                                             isNew: snapshot != nil,
-                                             progress: { v in
-                                                DispatchQueue.main.async { installProgress = v }
-                                             }) { result in
-                        self.model.device.shell("rm -f \(remote)") { _ in }
-                        DispatchQueue.main.async {
-                            installProgress = nil
-                            switch result {
-                            case .failure(let error):
-                                model.notify(error.localizedDescription)
-                                if let snap = snapshot {
-                                    InstallPlacement.finish(model.device, snapshot: snap) { _ in }
+                case .success(let msg):
+                    if let snap = snapshot {
+                        InstallPlacement.finish(model.device, snapshot: snap) { finishResult in
+                            DispatchQueue.main.async {
+                                switch finishResult {
+                                case .success(let finishMsg):
+                                    model.notify("安装完成 · \(finishMsg)")
+                                case .failure(let e):
+                                    model.notify("安装完成，但位置核验异常：\(e.localizedDescription)")
                                 }
-                            case .success(let msg):
-                                if let snap = snapshot {
-                                    InstallPlacement.finish(model.device, snapshot: snap) { finishResult in
-                                        DispatchQueue.main.async {
-                                            switch finishResult {
-                                            case .success(let finishMsg):
-                                                model.notify("安装完成 · \(finishMsg)")
-                                            case .failure(let e):
-                                                model.notify("安装完成，但位置核验异常：\(e.localizedDescription)")
-                                            }
-                                            self.load()
-                                        }
-                                    }
-                                } else {
-                                    model.notify("安装完成 · \(msg)")
-                                    self.load()
-                                }
+                                self.load()
                             }
                         }
+                    } else {
+                        model.notify("安装完成 · \(msg)")
+                        self.load()
                     }
                 }
             }
