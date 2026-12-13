@@ -381,3 +381,4 @@ private extension Font {
         .footnote.weight(.medium)
     }
 }
+}
