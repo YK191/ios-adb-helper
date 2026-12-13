@@ -83,13 +83,17 @@ enum InstallPlacement {
 
         device.pushFile(from: ptmp, to: placementDex) { r1 in
             try? FileManager.default.removeItem(at: ptmp)
-            guard case .success = r1 else {
-                completion(.failure(r1.failure!)); return
+            switch r1 {
+            case .failure(let e):
+                completion(.failure(e)); return
+            case .success: break
             }
             device.pushFile(from: itmp, to: installerDex) { r2 in
                 try? FileManager.default.removeItem(at: itmp)
-                guard case .success = r2 else {
-                    completion(.failure(r2.failure!)); return
+                switch r2 {
+                case .failure(let e):
+                    completion(.failure(e)); return
+                case .success: break
                 }
                 device.shell("chmod 644 \(placementDex) \(installerDex)") { _ in
                     // 检测 run-as com.xp.xpad 是否可用（X-Pad 可调试才行）
