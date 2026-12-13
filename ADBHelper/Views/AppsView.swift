@@ -363,12 +363,12 @@ struct AppsView: View {
                     return
                 }
                 // 上传后在车机上识别包名
-                model.notify("正在车机上识别包名…")
+                model.notify("正在准备安装位置…")
                 SessionInstaller.runAsAvailable(model.device) { runas in
                     switch runas {
                     case .failure:
                         DispatchQueue.main.async { [self] in
-                            model.notify("无法识别包名（X-Pad 不可调试），改用普通安装")
+                            model.notify("正在以默认位置安装…")
                             model.device.installApk(atRemote: pending.remote) { result in
                                 DispatchQueue.main.async { [self] in
                                     model.device.shell("rm -f \(pending.remote)") { _ in }
@@ -385,7 +385,7 @@ struct AppsView: View {
                             DispatchQueue.main.async { [self] in
                                 switch inspectResult {
                                 case .failure(let e):
-                                    model.notify("识别包名失败：\(e.localizedDescription)")
+                                    model.notify("无法确定应用身份，请改用覆盖更新：\(e.localizedDescription)")
                                     model.device.shell("rm -f \(pending.remote)") { _ in }
                                 case .success(let pkg):
                                     applyAndInstall(pkg: pkg, remote: pending.remote, appType: appType)
