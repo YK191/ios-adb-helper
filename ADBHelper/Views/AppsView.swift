@@ -222,21 +222,28 @@ struct AppsView: View {
     private func handlePickedAPK(_ url: URL, scoped: Bool) {
         defer { if !needsScoped && scoped { url.stopAccessingSecurityScopedResource() } }
         guard model.ensureConnected() else { return }
-        guard let package = ApkMetadata.packageName(at: url), !package.isEmpty else {
-            model.notify("无法读取 APK 包名，仍可继续安装")
-            performInstall(url, snapshot: nil, scoped: scoped)
-            return
-        }
-        let info = model.deviceInfo
-        let brand = info["ro.product.brand"]
+        let parsed = ApkMetadata.packageName(at: url)
+        let brand = model.deviceInfo["ro.product.brand"]
         let isXPeng = InstallPlacement.isXPeng(brand: brand)
-        let alreadyInstalled = apps.contains { $0.packageName == package }
 
-        if isXPeng, !alreadyInstalled, InstallPlacement.canChooseLocation(package) {
-            needsScoped = true // 位置选择期间保持文件访问权
-            pendingInstall = (url, package)
+        if let package = parsed, !package.isEmpty {
+            let alreadyInstalled = apps.contains { $0.packageName == package }
+            if isXPeng, !alreadyInstalled, InstallPlacement.canChooseLocation(package) {
+                needsScoped = true
+                pendingInstall = (url, package)
+                showLocationPicker = true
+                return
+            }
+            performInstall(url, snapshot: nil, scoped: scoped)
+        } else if isXPeng {
+            // 解析失败但设备是小鹏：仍然让用户选位置，不能静默装到默认位置。
+            // 用空包名时跳过 snapshot/apply 失败提示，仅提示位置选择用于记录。
+            model.notify("未能解析 APK 包名，仍可选择目标位置")
+            needsScoped = true
+            pendingInstall = (url, "")
             showLocationPicker = true
         } else {
+            model.notify("无法读取 APK 包名，仍可继续安装")
             performInstall(url, snapshot: nil, scoped: scoped)
         }
     }
@@ -248,6 +255,12 @@ struct AppsView: View {
         installProgress = 0
         model.notify("正在设置安装位置…")
         let url = pending.url
+        if pending.package.isEmpty {
+            model.notify("包名未知，无法通过车机接口设置位置；请改用能正确识别包名的方式来安装")
+            needsScoped = false
+            performInstall(url, snapshot: nil, scoped: true)
+            return
+        }
         InstallPlacement.apply(model.device, package: pending.package, type: appType) { result in
             DispatchQueue.main.async {
                 switch result {
