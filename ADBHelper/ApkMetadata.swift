@@ -78,9 +78,13 @@ enum ApkMetadata {
         wrapped.append(data)
         let dstSize = max(expected, 1) + 256 * 1024
         var dst = [UInt8](repeating: 0, count: dstSize)
-        var state: OpaquePointer?
+        // 用占位指针构造（Swift 的结构体成员要求非空），init 前不会被读取。
+        var placeholderIn: UInt8 = 0
+        var placeholderOut: UInt8 = 0
         var stream = compression_stream(
-            dst_ptr: nil, dst_size: 0, src_ptr: nil, src_size: 0, state: &state)
+            dst_ptr: &placeholderOut, dst_size: 0,
+            src_ptr: &placeholderIn, src_size: 0,
+            state: nil)
         guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE,
                                       COMPRESSION_ZLIB) != COMPRESSION_STATUS_ERROR else {
             return nil
