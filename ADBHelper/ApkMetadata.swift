@@ -1,22 +1,12 @@
 import Foundation
-import Compression
 
 /// 从 APK 里读取包名：解析二进制 AndroidManifest.xml 的 START_ELEMENT 事件，
 /// 精确定位 <manifest package="..."> 的 package 属性。
 enum ApkMetadata {
     static func packageName(at url: URL) -> String? {
-        guard let data = try? Data(contentsOf: url) else {
-            NSLog("[APK] 无法读取文件: %@", url.path)
-            return nil
-        }
-        guard let xml = extractManifest(from: data) else {
-            NSLog("[APK] 无法提取 manifest, APK %d bytes", data.count)
-            return nil
-        }
-        guard let name = parsePackage(from: xml) else {
-            NSLog("[APK] manifest %d bytes 无法解析包名", xml.count)
-            return nil
-        }
+        guard let data = try? Data(contentsOf: url),
+              let xml = extractManifest(from: data),
+              let name = parsePackage(from: xml) else { return nil }
         return name
     }
 
@@ -50,7 +40,7 @@ enum ApkMetadata {
                 guard dataStart + compSize <= bytes.count else { return nil }
                 let raw = Data(bytes[dataStart..<(dataStart + compSize)])
                 if method == 0 { return raw }
-                if method == 8 { return inflate(raw, expected: uncompSize) }
+                if method == 8 { return RawInflate.inflate(raw) }
                 return nil
             }
             pos = nameStart + nameLen + extraLen + commentLen
@@ -69,43 +59,6 @@ enum ApkMetadata {
             i -= 1
         }
         return nil
-    }
-
-    private static func inflate(_ data: Data, expected: Int) -> Data? {
-        // ZIP 的 deflate 是 RAW 格式。用流式 decoder + COMPRESSION_ZLIB
-        // （补 zlib 头）可以在缺 adler32 尾部时仍拿到全部解压数据。
-        var wrapped = Data([0x78, 0x01])
-        wrapped.append(data)
-        let dstSize = max(expected, 1) + 256 * 1024
-        var dst = [UInt8](repeating: 0, count: dstSize)
-        // 用占位指针构造（Swift 的结构体成员要求非空），init 前不会被读取。
-        var placeholderIn: UInt8 = 0
-        var placeholderOut: UInt8 = 0
-        var stream = compression_stream(
-            dst_ptr: &placeholderOut, dst_size: 0,
-            src_ptr: &placeholderIn, src_size: 0,
-            state: nil)
-        guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE,
-                                      COMPRESSION_ZLIB) != COMPRESSION_STATUS_ERROR else {
-            return nil
-        }
-        defer { compression_stream_destroy(&stream) }
-        var total = 0
-        let ok = wrapped.withUnsafeBytes { src -> Bool in
-            guard let base = src.baseAddress else { return false }
-            stream.src_ptr = base.assumingMemoryBound(to: UInt8.self)
-            stream.src_size = wrapped.count
-            return dst.withUnsafeMutableBytes { out -> Bool in
-                guard let outBase = out.baseAddress else { return false }
-                stream.dst_ptr = outBase.assumingMemoryBound(to: UInt8.self)
-                stream.dst_size = dstSize
-                let status = compression_stream_process(&stream, 0)
-                total = dstSize - stream.dst_size
-                return status != COMPRESSION_STATUS_ERROR
-            }
-        }
-        guard ok, total > 0 else { return nil }
-        return Data(dst.prefix(total))
     }
 
     // MARK: - Binary AXML
@@ -161,7 +114,7 @@ enum ApkMetadata {
         let attrSize = Int(le16(b, start + 26))
         let attrCount = Int(le16(b, start + 28))
         guard attrSize >= 20 else { return nil }
-        var p = start + 16 + attrStart // attributeStart 相对 header 结束位置
+        var p = start + 16 + attrStart
         for _ in 0..<attrCount {
             guard p + 20 <= b.count, p + 20 <= start + size else { return nil }
             let attrNameIndex = Int(le32(b, p + 4))
