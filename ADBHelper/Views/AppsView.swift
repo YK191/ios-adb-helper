@@ -245,12 +245,8 @@ struct AppsView: View {
         model.notify("正在设置安装位置…")
         let url = pending.url
         let didAccess = url.startAccessingSecurityScopedResource()
-        InstallPlacement.apply(model.device, package: pending.package, type: appType) { [weak self] result in
+        InstallPlacement.apply(model.device, package: pending.package, type: appType) { result in
             DispatchQueue.main.async {
-                guard let self = self else {
-                    if didAccess { url.stopAccessingSecurityScopedResource() }
-                    return
-                }
                 switch result {
                 case .failure(let error):
                     if didAccess { url.stopAccessingSecurityScopedResource() }
@@ -270,10 +266,9 @@ struct AppsView: View {
         installProgress = 0
         model.device.installApk(from: url, progress: { value in
             DispatchQueue.main.async { installProgress = value }
-        }) { [weak self] result in
+        }) { result in
             cleanup?()
             DispatchQueue.main.async {
-                guard let self = self else { return }
                 self.installProgress = nil
                 switch result {
                 case .failure(let error):

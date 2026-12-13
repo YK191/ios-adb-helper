@@ -39,18 +39,19 @@ enum ApkMetadata {
     }
 
     private static func inflate(_ data: Data, expected: Int) -> Data? {
-        let filter = { (ptr: UnsafeMutablePointer<UInt8>?, size: Int) -> Int in
-            guard let ptr = ptr else { return 0 }
-            return data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return 0 }
-                return compression_decode_buffer(ptr, size,
-                    base.assumingMemoryBound(to: UInt8.self), data.count,
-                    nil, COMPRESSION_DEFLATE)
-            }
-        }
+        // ZIP 里是 RAW deflate，补 zlib 头后用系统 COMPRESSION_ZLIB 解码
+        var wrapped = Data([0x78, 0x01])
+        wrapped.append(data)
         let bufferSize = max(expected, 1) + 64 * 1024
         var buffer = [UInt8](repeating: 0, count: bufferSize)
-        let n = buffer.withUnsafeMutableBytes { filter($0.baseAddress?.assumingMemoryBound(to: UInt8.self), bufferSize) }
+        let n = wrapped.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return 0 }
+            return buffer.withUnsafeMutableBytes { out in
+                compression_decode_buffer(out.baseAddress?.assumingMemoryBound(to: UInt8.self), bufferSize,
+                    base.assumingMemoryBound(to: UInt8.self), wrapped.count,
+                    nil, COMPRESSION_ZLIB)
+            }
+        }
         guard n > 0 else { return nil }
         return Data(buffer.prefix(n))
     }

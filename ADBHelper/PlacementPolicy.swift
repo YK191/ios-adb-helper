@@ -28,6 +28,13 @@ enum InstallPlacement {
             return "{\"packageName\":\(q(packageName)),\"type\":\(type),\"original\":\(q(original)),\"prepared\":\(q(prepared))}"
         }
 
+        init(packageName: String, type: Int, original: String, prepared: String) {
+            self.packageName = packageName
+            self.type = type
+            self.original = original
+            self.prepared = prepared
+        }
+
         init?(json text: String) {
             guard let d = text.data(using: .utf8),
                   let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
