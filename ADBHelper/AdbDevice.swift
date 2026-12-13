@@ -983,6 +983,65 @@ final class AdbDevice: ObservableObject {
         }, completion: completion)
     }
 
+    /// 把 APK 一步 push 到 /sdcard/Download/ 并在设备端解析包名（只传一次）。
+    /// 返回 (远程路径, 包名)。
+    func prepareApkAndReadPackage(from url: URL,
+                                  completion: @escaping (Result<(String, String), Error>) -> Void) {
+        perform({
+            let name = "adbhelper-\(UUID().uuidString).apk"
+            let remote = "/sdcard/Download/\(name)"
+            try self.pushFileSync(from: url, to: remote)
+            let script = "unzip -p \(remote) AndroidManifest.xml | tr -d '\\000' | "
+                + "grep -oE '[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z][a-zA-Z0-9_]*)+' "
+                + "| grep -vE '^(android|com\\.android|com\\.xiaopeng|vnd|schemas)\\.|android\\.com$' "
+                + "| awk '{ print length, $0 }' | sort -n | head -1 | cut -d' ' -f2"
+            let output = try self.shellText(script, timeout: 40)
+            let package = output.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(whereSeparator: { $0.isNewline }).first.map(String.init)?
+                .trimmingCharacters(in: .whitespaces) ?? ""
+            guard !package.isEmpty else {
+                throw AdbError.device("设备端未能识别 APK 包名")
+            }
+            return (remote, package)
+        }, completion: completion)
+    }
+
+    /// 用系统安装器打开 APK（XPHelper 的方式），位置由已写入的 xpPackageInfo 决定。
+    /// 用户需要在车机上确认安装。
+    func openSystemInstaller(apkPath: String, completion: @escaping (Result<String, Error>) -> Void) {
+        perform({
+            let uri = "file://\(apkPath)"
+            let cmd = "am start -n com.android.packageinstaller/.PackageInstallerActivity "
+                + "-a android.intent.action.VIEW -d \(AdbDevice.shellQuote(uri)) "
+                + "-t application/vnd.android.package-archive --user 0"
+            let out = try self.shellText(cmd, timeout: 20)
+            let lower = out.lowercased()
+            guard !lower.contains("error") && !lower.contains("exception")
+                    && (out.contains("Starting:") || lower.contains("brought to the front")) else {
+                throw AdbError.device("无法打开车机安装器：\(AdbDevice.clean(for: out))")
+            }
+            return out
+        }, completion: completion)
+    }
+
+    /// 轮询等待包出现在设备上（系统安装器由用户在车机确认）。
+    func waitForPackageInstalled(_ package: String, timeout: Double = 180,
+                                 completion: @escaping (Result<Bool, Error>) -> Void) {
+        perform({
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                let out = (try? self.shellText("pm list packages \(package)", timeout: 10)) ?? ""
+                if out.contains("package://(package)") { return true }
+                Thread.sleep(forTimeInterval: 1.5)
+            }
+            return false
+        }, completion: completion)
+    }
+
+    static func shellQuote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     func installApk(from url: URL, completion: @escaping (Result<String, Error>) -> Void) {
         installApk(from: url, progress: nil, completion: completion)
     }

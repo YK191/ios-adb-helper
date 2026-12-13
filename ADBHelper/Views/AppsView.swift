@@ -14,7 +14,7 @@ struct AppsView: View {
     @State private var loadToken = 0
     @State private var installProgress: Double? = nil
     /// 待安装的 APK 与解析出的包名（小鹏首次安装时才需要选位置）
-    @State private var pendingInstall: (url: URL, package: String)?
+    @State private var pendingInstall: (remote: String, package: String, scoped: Bool)?
     @State private var showLocationPicker = false
     @State private var needsScoped = false
 
@@ -122,7 +122,7 @@ struct AppsView: View {
                 Button("车机桌面") { startInstall(appType: 0) }
                 Button("取消", role: .cancel) { pendingInstall = nil }
             } message: {
-                Text("首次安装「\(pendingInstall?.package ?? "")」选择位置。覆盖安装不会改变已有位置。")
+                Text("首次安装「\(pendingInstall?.package ?? "")」选择位置。选好后需在车机上确认安装。覆盖安装不会改变已有位置。")
             }
             .overlay {
                 if let progress = installProgress {
@@ -218,93 +218,104 @@ struct AppsView: View {
         }
     }
 
-    /// 选中 APK 后：小鹏车机 + 首次安装 + 可设置位置的包 → 弹位置选择；否则直接安装。
+    /// 选中 APK：一步 push 到设备并解析包名（只传一次），再决定是否弹位置选择。
     private func handlePickedAPK(_ url: URL, scoped: Bool) {
-        defer { if !needsScoped && scoped { url.stopAccessingSecurityScopedResource() } }
-        guard model.ensureConnected() else { return }
-        let brand = model.deviceInfo["ro.product.brand"]
-        let isXPeng = InstallPlacement.isXPeng(brand: brand)
-        // 优先设备端解析（已验证可靠），绕过 iOS 侧 ZIP/AXML 解析的兼容性问题。
-        model.notify("正在识别 APK 包名…")
-        model.device.readPackageName(from: url) { [self] result in
-            let package: String?
-            switch result {
-            case .success(let name): package = name
-            case .failure: package = ApkMetadata.packageName(at: url) // 设备端失败再试本地
-            }
+        guard model.ensureConnected() else {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            return
+        }
+        model.notify("正在准备安装包并识别包名…")
+        model.device.prepareApkAndReadPackage(from: url) { [self] result in
             DispatchQueue.main.async {
-                guard let package = package, !package.isEmpty else {
-                    model.notify("无法识别 APK 包名，已取消安装")
+                switch result {
+                case .failure(let error):
+                    model.notify("无法识别 APK 包名：\(error.localizedDescription)")
                     if scoped { url.stopAccessingSecurityScopedResource() }
-                    return
-                }
-                let alreadyInstalled = self.apps.contains { $0.packageName == package }
-                if isXPeng, !alreadyInstalled, InstallPlacement.canChooseLocation(package) {
-                    needsScoped = true
-                    pendingInstall = (url, package)
-                    showLocationPicker = true
-                } else {
-                    performInstall(url, snapshot: nil, scoped: scoped)
+                case .success(let (remote, package)):
+                    let brand = self.model.deviceInfo["ro.product.brand"]
+                    let isXPeng = InstallPlacement.isXPeng(brand: brand)
+                    let alreadyInstalled = self.apps.contains { $0.packageName == package }
+                    if isXPeng, !alreadyInstalled, InstallPlacement.canChooseLocation(package) {
+                        needsScoped = true
+                        pendingInstall = (remote, package, scoped)
+                        showLocationPicker = true
+                    } else {
+                        // 覆盖安装 / 非小鹏：也用车机安装器，但不设置位置
+                        performSystemInstall(remote: remote, package: package, snapshot: nil, scoped: scoped)
+                    }
                 }
             }
         }
     }
 
-    /// 位置选好后：先 apply 设置位置，再安装，安装后 finish 核验/恢复。
+    /// 位置选好后：apply 设置位置 → 打开车机安装器 → 等待用户在车机确认 → finish 核验。
     private func startInstall(appType: Int) {
         guard let pending = pendingInstall else { return }
         pendingInstall = nil
-        installProgress = 0
         model.notify("正在设置安装位置…")
-        let url = pending.url
-        if pending.package.isEmpty {
-            model.notify("包名未知，无法通过车机接口设置位置；请改用能正确识别包名的方式来安装")
-            needsScoped = false
-            performInstall(url, snapshot: nil, scoped: true)
-            return
-        }
-        InstallPlacement.apply(model.device, package: pending.package, type: appType) { result in
+        InstallPlacement.apply(model.device, package: pending.package, type: appType) { [self] result in
             DispatchQueue.main.async {
                 switch result {
                 case .failure(let error):
-                    self.installProgress = nil
-                    self.model.notify("安装位置设置失败，已取消安装：\(error.localizedDescription)")
+                    model.notify("安装位置设置失败，已取消：\(error.localizedDescription)")
+                    self.needsScoped = false
                 case .success(let snapshot):
-                    self.performInstall(url, snapshot: snapshot, scoped: true)
+                    self.performSystemInstall(remote: pending.remote, package: pending.package,
+                                              snapshot: snapshot, scoped: pending.scoped)
                 }
             }
         }
     }
 
-    /// 真正执行安装；snapshot 非 nil 时安装后做 finish 收尾。
-    private func performInstall(_ url: URL, snapshot: InstallPlacement.Snapshot?, scoped: Bool) {
+    /// 打开车机系统安装器（XPHelper 方式），轮询安装完成，再 finish 核验位置。
+    private func performSystemInstall(remote: String, package: String,
+                                      snapshot: InstallPlacement.Snapshot?, scoped: Bool) {
         installProgress = 0
-        model.device.installApk(from: url, progress: { value in
-            DispatchQueue.main.async { installProgress = value }
-        }) { result in
-            if scoped { url.stopAccessingSecurityScopedResource() }
+        model.notify("已打开车机安装器，请在车机上确认安装…")
+        model.device.openSystemInstaller(apkPath: remote) { [self] result in
             DispatchQueue.main.async {
-                self.installProgress = nil
                 switch result {
                 case .failure(let error):
-                    self.model.notify(error.localizedDescription)
-                    if let snapshot = snapshot {
-                        InstallPlacement.finish(self.model.device, snapshot: snapshot) { _ in }
-                    }
+                    installProgress = nil
+                    model.notify("打开安装器失败：\(error.localizedDescription)")
+                    needsScoped = false
+                    if let snap = snapshot { InstallPlacement.finish(model.device, snapshot: snap) { _ in } }
                 case .success:
-                    if let snapshot = snapshot {
-                        InstallPlacement.finish(self.model.device, snapshot: snapshot) { finishResult in
-                            DispatchQueue.main.async {
-                                switch finishResult {
-                                case .success(let msg): self.model.notify("安装完成 · \(msg)")
-                                case .failure(let e): self.model.notify("安装完成，但位置收尾异常：\(e.localizedDescription)")
+                    // 轮询等待用户在车机确认安装完成
+                    model.device.waitForPackageInstalled(package) { waitResult in
+                        DispatchQueue.main.async {
+                            installProgress = nil
+                            needsScoped = false
+                            switch waitResult {
+                            case .failure(let e):
+                                model.notify("等待安装结果失败：\(e.localizedDescription)")
+                            case .success(let installed):
+                                if !installed {
+                                    model.notify("未在车机上完成安装，已取消")
+                                    if let snap = snapshot {
+                                        InstallPlacement.finish(model.device, snapshot: snap) { _ in }
+                                    }
+                                    return
                                 }
-                                self.load()
+                                if let snap = snapshot {
+                                    InstallPlacement.finish(model.device, snapshot: snap) { finishResult in
+                                        DispatchQueue.main.async {
+                                            switch finishResult {
+                                            case .success(let msg):
+                                                model.notify("安装完成 · \(msg)")
+                                            case .failure(let e):
+                                                model.notify("安装完成，但位置核验异常：\(e.localizedDescription)")
+                                            }
+                                            self.load()
+                                        }
+                                    }
+                                } else {
+                                    model.notify("安装完成")
+                                    self.load()
+                                }
                             }
+                            _ = scoped // scope 生命周期到此结束
                         }
-                    } else {
-                        self.model.notify("安装完成")
-                        self.load()
                     }
                 }
             }
