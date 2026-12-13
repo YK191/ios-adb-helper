@@ -225,8 +225,7 @@ struct AppsView: View {
         }
         let info = model.deviceInfo
         let brand = info["ro.product.brand"]
-        let manufacturer = info["ro.product.manufacturer"]
-        let isXPeng = InstallPlacement.isXPeng(brand: brand, manufacturer: manufacturer)
+        let isXPeng = InstallPlacement.isXPeng(brand: brand)
         let alreadyInstalled = apps.contains { $0.packageName == package }
 
         if isXPeng, !alreadyInstalled, InstallPlacement.canChooseLocation(package) {

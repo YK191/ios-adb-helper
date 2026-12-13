@@ -49,12 +49,10 @@ enum InstallPlacement {
         }
     }
 
-    /// 品牌/制造商是否为小鹏（xiaopeng / xpeng / 小鹏，任意一个）
-    static func isXPeng(brand: String?, manufacturer: String?) -> Bool {
-        let fields = [brand ?? "", manufacturer ?? ""].map {
-            $0.lowercased().folding(options: .diacriticInsensitive, locale: nil)
-        }
-        return fields.contains { $0.contains("xiaopeng") || $0.contains("xpeng") || $0.contains("小鹏") }
+    /// 仅当品牌（ro.product.brand）精确为 XPENG 时触发。
+    static func isXPeng(brand: String?) -> Bool {
+        guard let brand = brand?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return brand.uppercased() == "XPENG"
     }
 
     /// 包名是否允许选择安装位置（与小鹏规则一致，排除系统/受保护包）
