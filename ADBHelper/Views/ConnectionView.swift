@@ -332,7 +332,7 @@ struct ConnectionView: View {
 
     private var historyCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "连接记录", systemImage: "clock.arrow.circlepath", subtitle: "点击直接连接")
+            SectionHeader(title: "连接记录", systemImage: "clock.arrow.circlepath", subtitle: "点击连接 · 长按或左滑删除")
             FlowLayout(spacing: 8) {
                 ForEach(model.history) { record in
                     Button {
@@ -349,10 +349,33 @@ struct ConnectionView: View {
                         .foregroundStyle(AppTheme.blue)
                     }
                     .buttonStyle(.plain)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button(role: .destructive) {
+                            deleteHistory(record)
+                        } label: {
+                            Label("删除", systemImage: "trash")
+                        }
+                    }
+                    .contextMenu {
+                        Button(role: .destructive) {
+                            deleteHistory(record)
+                        } label: {
+                            Label("删除此记录", systemImage: "trash")
+                        }
+                    }
                 }
             }
         }
         .appCard()
+    }
+
+    /// 删除单条连接记录（长按菜单或左滑）
+    private func deleteHistory(_ record: ConnectionRecord) {
+        model.history.removeAll { $0.id == record.id }
+        if let data = try? JSONEncoder().encode(model.history) {
+            UserDefaults.standard.set(data, forKey: "adb.history")
+        }
+        model.notify("已删除连接记录")
     }
 
     private func startRecording() {

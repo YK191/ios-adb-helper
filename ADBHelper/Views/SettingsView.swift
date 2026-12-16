@@ -5,6 +5,8 @@ struct SettingsView: View {
     @State private var showAdd = false
     @State private var newName = ""
     @State private var newCommand = ""
+    /// nil = 新增模式；非 nil = 编辑该命令
+    @State private var editingItem: QuickCommand?
 
     var body: some View {
         NavigationStack {
@@ -20,6 +22,7 @@ struct SettingsView: View {
             .navigationTitle("设置")
             .navigationBarTitleDisplayMode(.large)
             .sheet(isPresented: $showAdd) {
+                // 编辑态在 saveCommand / 取消时清理
                 NavigationStack {
                     Form {
                         Section("命令信息") {
@@ -30,14 +33,19 @@ struct SettingsView: View {
                         }
                     }
                     .tint(AppTheme.mint)
-                    .navigationTitle("新增快捷命令")
+                    .navigationTitle(editingItem == nil ? "新增快捷命令" : "编辑快捷命令")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
                         ToolbarItem(placement: .navigationBarLeading) {
-                            Button("取消") { showAdd = false }
+                            Button("取消") {
+                                editingItem = nil
+                                newName = ""
+                                newCommand = ""
+                                showAdd = false
+                            }
                         }
                         ToolbarItem(placement: .navigationBarTrailing) {
-                            Button("保存") { addCommand() }
+                            Button("保存") { saveCommand() }
                                 .disabled(newName.isEmpty || newCommand.isEmpty)
                         }
                     }
@@ -71,7 +79,7 @@ struct SettingsView: View {
             Divider().overlay(AppTheme.border)
 
             VStack(spacing: 9) {
-                infoRow(icon: "tag", title: "版本", value: "1.6.1")
+                infoRow(icon: "tag", title: "版本", value: "1.6.2")
                 infoRow(icon: "key.fill", title: "授权方式", value: "RSA 2048 · 首次连接需手机确认")
                 infoRow(icon: "fingerprint", title: "密钥指纹", value: "+6IJs9ePbh2Xs2OpZYVASrfUX2IPyHryESrHqErOzmo=")
             }
@@ -125,6 +133,14 @@ struct SettingsView: View {
                         }
                         Spacer(minLength: 0)
                         Button {
+                            editCommand(item)
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.footnote)
+                                .foregroundStyle(AppTheme.blue)
+                        }
+                        .buttonStyle(.plain)
+                        Button {
                             deleteCommand(item)
                         } label: {
                             Image(systemName: "trash")
@@ -145,6 +161,7 @@ struct SettingsView: View {
             }
             HStack(spacing: 8) {
                 Button {
+                    editingItem = nil
                     newName = ""
                     newCommand = ""
                     showAdd = true
@@ -193,12 +210,28 @@ struct SettingsView: View {
         model.notify("已删除快捷命令")
     }
 
-    private func addCommand() {
+    private func editCommand(_ item: QuickCommand) {
+        editingItem = item
+        newName = item.name
+        newCommand = item.command
+        showAdd = true
+    }
+
+    private func saveCommand() {
         guard !newName.isEmpty, !newCommand.isEmpty else { return }
-        model.quickCommands.append(QuickCommand(name: newName, command: newCommand))
+        if let editing = editingItem,
+           let index = model.quickCommands.firstIndex(where: { $0.id == editing.id }) {
+            model.quickCommands[index].name = newName
+            model.quickCommands[index].command = newCommand
+            model.notify("已更新快捷命令")
+        } else {
+            model.quickCommands.append(QuickCommand(name: newName, command: newCommand))
+            model.notify("已添加快捷命令")
+        }
         model.saveQuickCommands()
         newName = ""
         newCommand = ""
+        editingItem = nil
         showAdd = false
     }
 }
