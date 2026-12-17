@@ -117,7 +117,8 @@ final class AdbDevice: ObservableObject {
                 try? self.shellText("rm -rf /data/local/tmp/adbhelper-app-*.apk /data/local/tmp/adbhelper-*.dex "
                     + "/data/local/tmp/adbhelper-inspect-* /data/local/tmp/adbhelper-install-* "
                     + "/data/local/tmp/adbhelper-*.mp4 /data/local/tmp/Screenrecord_*.mp4 "
-                    + "/data/local/tmp/adbhelper-shot-*.png /sdcard/adbhelper-*.mp4", timeout: 15)
+                    + "/data/local/tmp/adbhelper-shot-*.png /sdcard/adbhelper-*.mp4 "
+                    + "/data/local/tmp/icons /data/local/tmp/adbassist*", timeout: 15)
                 _ = try? self.shellText("run-as com.xp.xpad sh -c 'rm -f /data/data/com.xp.xpad/adbhelper-*.apk'", timeout: 15)
                 DispatchQueue.main.async {
                     self.isConnected = true

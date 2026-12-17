@@ -408,6 +408,7 @@ struct AppsView: View {
                 case .failure(let error):
                     model.notify("安装位置设置失败：\(error.localizedDescription)")
                     model.device.shell("rm -f \(remote)") { _ in }
+                    self.cleanupInstallDex()
                 case .success(let snapshot):
                     model.notify("正在安装（无需在车机操作）…")
                     model.device.installApk(atRemote: remote, installer: "com.xp.xpad") { [self] result in
@@ -417,7 +418,9 @@ struct AppsView: View {
                             switch result {
                             case .failure(let error):
                                 model.notify(error.localizedDescription)
-                                InstallPlacement.finish(model.device, snapshot: snapshot) { _ in }
+                                InstallPlacement.finish(model.device, snapshot: snapshot) { _ in
+                                    self.cleanupInstallDex()
+                                }
                             case .success:
                                 InstallPlacement.finish(model.device, snapshot: snapshot) { finishResult in
                                     DispatchQueue.main.async {
@@ -425,6 +428,7 @@ struct AppsView: View {
                                         case .success(let msg): model.notify("安装完成 · \(msg)")
                                         case .failure(let e): model.notify("安装完成，但位置核验异常：\(e.localizedDescription)")
                                         }
+                                        self.cleanupInstallDex()
                                         self.load()
                                     }
                                 }
@@ -434,6 +438,11 @@ struct AppsView: View {
                 }
             }
         }
+    }
+
+    /// 安装流程结束后立即删除设备上的临时组件（不留任何文件在车机）。
+    private func cleanupInstallDex() {
+        model.device.shell("rm -f \(InstallPlacement.placementDex) \(InstallPlacement.installerDex)") { _ in }
     }
 
     /// 真正执行安装：静默 pm install（无需车机确认）。
