@@ -30,22 +30,17 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MainApp(vm: MainViewModel) {
     var tab by remember { mutableIntStateOf(0) }
-    val tabs = listOf(
-        Triple("连接", Icons.Default.Link) { ConnectionScreen(vm, Modifier) },
-        Triple("终端", Icons.Default.Terminal) { ShellScreen(vm, Modifier) },
-        Triple("应用", Icons.Default.Apps) { AppsScreen(vm, Modifier) },
-        Triple("文件", Icons.Default.Folder) { FilesScreen(vm, Modifier) },
-        Triple("设置", Icons.Default.Settings) { SettingsScreen(vm, Modifier) },
-    )
+    val tabLabels = listOf("连接", "终端", "应用", "文件", "设置")
+    val tabIcons = listOf(Icons.Default.Link, Icons.Default.Terminal, Icons.Default.Apps, Icons.Default.Folder, Icons.Default.Settings)
 
     Scaffold(
         bottomBar = {
             NavigationBar(containerColor = Color.White) {
-                tabs.forEachIndexed { index, (label, icon, _) ->
+                tabLabels.forEachIndexed { index, label ->
                     NavigationBarItem(
                         selected = tab == index,
                         onClick = { tab = index },
-                        icon = { Icon(icon, null) },
+                        icon = { Icon(tabIcons[index], null) },
                         label = { Text(label, fontSize = 10.sp) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = AppColors.Mint,
@@ -61,7 +56,13 @@ private fun MainApp(vm: MainViewModel) {
         containerColor = AppColors.Background
     ) { padding ->
         Box(Modifier.padding(padding)) {
-            tabs[tab].third()
+            when (tab) {
+                0 -> ConnectionScreen(vm, Modifier)
+                1 -> ShellScreen(vm, Modifier)
+                2 -> AppsScreen(vm, Modifier)
+                3 -> FilesScreen(vm, Modifier)
+                4 -> SettingsScreen(vm, Modifier)
+            }
         }
     }
 

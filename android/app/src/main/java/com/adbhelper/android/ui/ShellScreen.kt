@@ -22,6 +22,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adbhelper.android.model.MainViewModel
+import com.adbhelper.android.model.OpResult
 import com.adbhelper.android.model.getDisplayMessage
 import kotlinx.coroutines.launch
 
@@ -45,8 +46,8 @@ fun ShellScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             val result = vm.runShell(command)
             running = false
             output = when (result) {
-                is Result.Success -> result.value.ifEmpty { "（无输出）" }
-                is Result.Failure -> "错误：${result.exception.getDisplayMessage()}"
+                is OpResult.Ok -> result.value.ifEmpty { "（无输出）" }
+                is OpResult.Err -> "错误：${result.exception.getDisplayMessage()}"
             }
         }
     }

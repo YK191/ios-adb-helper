@@ -7,12 +7,18 @@ import androidx.lifecycle.viewModelScope
 import com.adbhelper.android.adb.AdbDevice
 import com.adbhelper.android.adb.AdbException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+
+sealed class OpResult<out T> {
+    data class Ok<out T>(val value: T) : OpResult<T>()
+    data class Err(val exception: Throwable) : OpResult<Nothing>()
+}
 
 data class ConnectionRecord(val host: String, val port: Int)
 data class QuickCommand(val name: String, val command: String)
@@ -44,32 +50,27 @@ class MainViewModel : ViewModel() {
     }
 
     /** 串行执行设备操作（ADB socket 非线程安全）。 */
-    private val deviceLock = Any()
+    private val deviceMutex = Mutex()
 
-    fun connect(host: String, port: Int, onResult: (Result<String>) -> Unit) {
+    fun connect(host: String, port: Int, onResult: (OpResult<String>) -> Unit) {
         viewModelScope.launch {
             _status.value = "正在连接 $host:$port"
             val result = withContext(Dispatchers.IO) {
-                synchronized(deviceLock) {
-                    try {
-                        val banner = device.connect(host, port)
-                        Result.success(banner)
-                    } catch (e: Exception) {
-                        Result.failure<String>(e)
-                    }
-                }
+                try { OpResult.Ok(device.connect(host, port)) }
+                catch (e: Exception) { OpResult.Err<String>(e) }
             }
             when (result) {
-                is Result.Success -> {
+                is OpResult.Ok -> {
                     _isConnected.value = true
                     _status.value = "已连接 $host:$port"
                     addHistory(ConnectionRecord(host, port))
                     showToast("连接成功")
                     viewModelScope.launch {
-                        try { _deviceInfo.value = device.deviceInfo() } catch (_: Exception) {}
+                        val info = withDevice { it.deviceInfo() }
+                        if (info is OpResult.Ok) _deviceInfo.value = info.value
                     }
                 }
-                is Result.Failure -> {
+                is OpResult.Err -> {
                     _isConnected.value = false
                     _status.value = "连接失败"
                     showToast(result.exception.getDisplayMessage())
@@ -190,22 +191,19 @@ class MainViewModel : ViewModel() {
     }
 
     /** 执行 shell 命令（串行）。 */
-    suspend fun runShell(command: String): Result<String> = withContext(Dispatchers.IO) {
-        synchronized(deviceLock) {
-            try {
-                Result.success(device.shell(command, 60))
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
-        }
+    suspend fun runShell(command: String): OpResult<String> = withContext(Dispatchers.IO) {
+        deviceMutex.lock()
+        try { OpResult.Ok(device.shell(command, 60)) }
+        catch (e: Exception) { OpResult.Err<String>(e) }
+        finally { deviceMutex.unlock() }
     }
 
     /** 通用设备操作（串行）。 */
-    suspend fun <T> withDevice(action: suspend (AdbDevice) -> T): Result<T> = withContext(Dispatchers.IO) {
-        synchronized(deviceLock) {
-            try { Result.success(action(device)) }
-            catch (e: Exception) { Result.failure(e) }
-        }
+    suspend fun <T> withDevice(action: suspend (AdbDevice) -> T): OpResult<T> = withContext(Dispatchers.IO) {
+        deviceMutex.lock()
+        try { OpResult.Ok(action(device)) }
+        catch (e: Exception) { OpResult.Err<T>(e) }
+        finally { deviceMutex.unlock() }
     }
 
     companion object {

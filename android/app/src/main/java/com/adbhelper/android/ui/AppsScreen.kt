@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.sp
 import com.adbhelper.android.adb.AppInfo
 import com.adbhelper.android.apk.ApkParser
 import com.adbhelper.android.model.MainViewModel
+import com.adbhelper.android.model.OpResult
 import com.adbhelper.android.model.getDisplayMessage
 import kotlinx.coroutines.launch
 import java.io.File
@@ -69,8 +70,8 @@ fun AppsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             val result = vm.withDevice { it.listPackages(false) }
             loading = false
             when (result) {
-                is Result.Success -> apps = result.value.sortedBy { it.packageName }
-                is Result.Failure -> vm.showToast(result.exception.getDisplayMessage())
+                is OpResult.Ok -> apps = result.value.sortedBy { it.packageName }
+                is OpResult.Err -> vm.showToast(result.exception.getDisplayMessage())
             }
         }
     }
@@ -142,7 +143,7 @@ fun AppsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                             actionMenu = null
                             scope.launch {
                                 val result = vm.withDevice { it.appAction(action, app.packageName) }
-                                if (result is Result.Failure) vm.showToast(result.exception.getDisplayMessage())
+                                if (result is OpResult.Err) vm.showToast(result.exception.getDisplayMessage())
                                 else vm.showToast("已$label")
                             }
                         }) { Text(label, color = AppColors.Ink) }
@@ -167,7 +168,7 @@ fun AppsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     confirmUninstall = null
                     scope.launch {
                         val result = vm.withDevice { it.appAction("uninstall", app.packageName) }
-                        if (result is Result.Failure) vm.showToast(result.exception.getDisplayMessage())
+                        if (result is OpResult.Err) vm.showToast(result.exception.getDisplayMessage())
                         else { vm.showToast("已卸载"); loadApps() }
                     }
                 }) { Text("卸载", color = AppColors.Danger) }
@@ -235,11 +236,11 @@ private fun installFromLocal(
         }
         vm.withDevice { it.shell("rm -f $remote") }
         when (result) {
-            is Result.Success -> {
+            is OpResult.Ok -> {
                 vm.showToast("安装完成")
                 onDone()
             }
-            is Result.Failure -> vm.showToast("安装失败：${result.exception.getDisplayMessage()}")
+            is OpResult.Err -> vm.showToast("安装失败：${result.exception.getDisplayMessage()}")
         }
     }
 }
@@ -254,8 +255,8 @@ private fun canChooseLocation(pkg: String): Boolean {
 
 private suspend fun loadApps(vm: MainViewModel): List<AppInfo> {
     return when (val r = vm.withDevice { it.listPackages(false) }) {
-        is Result.Success -> r.value.sortedBy { it.packageName }
-        is Result.Failure -> emptyList()
+        is OpResult.Ok -> r.value.sortedBy { it.packageName }
+        is OpResult.Err -> emptyList()
     }
 }
 

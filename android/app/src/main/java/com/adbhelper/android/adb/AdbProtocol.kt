@@ -80,9 +80,9 @@ class AdbSocket {
         header.putInt(arg1)
         header.putInt(payload.size)
         var checksum = 0
-        for (b in payload) checksum = (checksum + (b.toInt() and 0xff)) and 0xffffffff
+        for (b in payload) checksum = (checksum + (b.toInt() and 0xff))
         header.putInt(checksum)
-        header.putInt(command xor -1)
+        header.putInt(command xor 0xffff_ffff.toInt())
         try {
             output!!.write(header.array())
             output!!.write(payload)
@@ -114,7 +114,7 @@ class AdbSocket {
                     // 消费已读的字节
                     buffer.reset()
                     buffer.write(buffered, 24 + dataLen, buffered.size - 24 - dataLen)
-                    if (magic != (cmd xor -1)) {
+                    if (magic != (cmd xor 0xffff_ffff.toInt())) {
                         throw AdbException("收到损坏的数据包", AdbException.Kind.PROTOCOL)
                     }
                     return AdbPacket(cmd, a0, a1, payload)
@@ -141,9 +141,9 @@ class AdbSocket {
         header.putInt(packet.arg1)
         header.putInt(packet.payload.size)
         var checksum = 0
-        for (b in packet.payload) checksum = (checksum + (b.toInt() and 0xff)) and 0xffffffff
+        for (b in packet.payload) checksum = (checksum + (b.toInt() and 0xff))
         header.putInt(checksum)
-        header.putInt(packet.command xor -1)
+        header.putInt(packet.command xor 0xffff_ffff.toInt())
         val all = header.array() + packet.payload
         val existing = buffer.toByteArray()
         buffer.reset()
@@ -199,7 +199,8 @@ object AdbAuth {
 
     val publicKey: ByteArray
         get() = try {
-            Base64.getDecoder().decode(AdbKeyData.PUBLIC_KEY_BASE64)
+            val raw = Base64.getDecoder().decode(AdbKeyData.PUBLIC_KEY_BASE64)
+            raw + 0.toByte() // ADB 协议要求公钥以 NUL 结尾
         } catch (_: Exception) { ByteArray(0) }
 
     /** 把 PKCS#1 RSAPrivateKey 包装成 PKCS#8 PrivateKeyInfo。 */

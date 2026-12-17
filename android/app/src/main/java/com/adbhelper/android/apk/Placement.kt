@@ -12,7 +12,7 @@ object Placement {
     private const val CLASS_NAME = "PlacementPolicy"
 
     /** 设置位置：snapshot → apply。返回 JSON 快照供 finish 用。 */
-    fun apply(device: AdbDevice, pkg: String, appType: Int): JSONObject {
+    suspend fun apply(device: AdbDevice, pkg: String, appType: Int): JSONObject {
         stage(device)
         // snapshot 输出裸 JSON
         val snapOut = device.shell(classpathCommand("snapshot", pkg, appType), 30)
@@ -31,7 +31,7 @@ object Placement {
     }
 
     /** 安装后收尾：finish + verify。 */
-    fun finish(device: AdbDevice, snapshot: JSONObject, pkg: String, appType: Int): String {
+    suspend fun finish(device: AdbDevice, snapshot: JSONObject, pkg: String, appType: Int): String {
         val original = snapshot.optString("original", "")
         val prepared = snapshot.optString("prepared", "")
         val out = device.shell(
@@ -51,7 +51,7 @@ object Placement {
         return "应用未安装到目标空间，位置已恢复"
     }
 
-    private fun stage(device: AdbDevice) {
+    private suspend fun stage(device: AdbDevice) {
         val dex = Base64.decode(PlacementDex.PLACEMENT, Base64.DEFAULT)
         val remote = "/data/local/tmp/adbhelper-placement.dex"
         // 通过 shell 写入（pushFile 需要本地临时文件）

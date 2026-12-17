@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adbhelper.android.adb.RemoteFile
 import com.adbhelper.android.model.MainViewModel
+import com.adbhelper.android.model.OpResult
 import com.adbhelper.android.model.getDisplayMessage
 import kotlinx.coroutines.launch
 import java.io.File
@@ -47,7 +48,7 @@ fun FilesScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 d.pushFile(local, path + File(local).name)
             }
             File(local).delete()
-            if (result is Result.Failure) vm.showToast(result.exception.getDisplayMessage())
+            if (result is OpResult.Err) vm.showToast(result.exception.getDisplayMessage())
             else { vm.showToast("上传完成"); load() }
         }
     }
@@ -58,8 +59,8 @@ fun FilesScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             val result = vm.withDevice { it.listFiles(path) }
             loading = false
             when (result) {
-                is Result.Success -> files = result.value
-                is Result.Failure -> vm.showToast(result.exception.getDisplayMessage())
+                is OpResult.Ok -> files = result.value
+                is OpResult.Err -> vm.showToast(result.exception.getDisplayMessage())
             }
         }
     }
@@ -135,8 +136,8 @@ fun FilesScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                                 local.absolutePath
                             }
                             when (result) {
-                                is Result.Success -> vm.showToast("已下载到：${result.value}")
-                                is Result.Failure -> vm.showToast(result.exception.getDisplayMessage())
+                                is OpResult.Ok -> vm.showToast("已下载到：${result.value}")
+                                is OpResult.Err -> vm.showToast(result.exception.getDisplayMessage())
                             }
                         }
                     }) { Icon(Icons.Default.Download, "下载", tint = AppColors.Blue) }
@@ -158,7 +159,7 @@ fun FilesScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     deleteTarget = null
                     scope.launch {
                         val result = vm.withDevice { it.shell("rm -rf '${file.path.replace("'", "'\\''")}'") }
-                        if (result is Result.Failure) vm.showToast(result.exception.getDisplayMessage())
+                        if (result is OpResult.Err) vm.showToast(result.exception.getDisplayMessage())
                         else { vm.showToast("已删除"); load() }
                     }
                 }) { Text("删除", color = AppColors.Danger) }

@@ -23,7 +23,7 @@ class AdbDevice {
     /** 连接并完成 RSA 握手。返回 banner。 */
     suspend fun connect(host: String, port: Int): String = withContext(Dispatchers.IO) {
         socket.connect(host, port)
-        socket.sendPacket(AdbCommand.CNXN, AdbCommand.VERSION, AdbCommand.MAX_PAYLOAD, "host::\0".toByteArray())
+        socket.sendPacket(AdbCommand.CNXN, AdbCommand.VERSION, AdbCommand.MAX_PAYLOAD, ("host::" + '0.toChar()).toByteArray())
 
         var packet = socket.readPacket()
         if (packet.command == AdbCommand.CNXN) return@withContext banner(packet.payload)

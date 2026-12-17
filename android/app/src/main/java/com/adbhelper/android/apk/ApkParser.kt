@@ -31,19 +31,19 @@ object ApkParser {
         val count = le16(bytes, eocd + 10)
         var pos = cdOffset
         for (i in 0 until count) {
-            if (pos + 46 > bytes.size || le32(bytes, pos) != 0x02014b50L) break
+            if (pos + 46 > bytes.size || le32(bytes, pos) != 0x02014b50.toInt()) break
             val method = le16(bytes, pos + 10)
-            val compSize = le32(bytes, pos + 20).toInt()
-            val uncompSize = le32(bytes, pos + 24).toInt()
+            val compSize = le32(bytes, pos + 20)
+            val uncompSize = le32(bytes, pos + 24)
             val nameLen = le16(bytes, pos + 28)
             val extraLen = le16(bytes, pos + 30)
             val commentLen = le16(bytes, pos + 32)
-            val localOffset = le32(bytes, pos + 42).toInt()
+            val localOffset = le32(bytes, pos + 42)
             val nameStart = pos + 46
             if (nameStart + nameLen > bytes.size) break
             val name = String(bytes, nameStart, nameLen, Charsets.UTF_8)
             if (name == "AndroidManifest.xml") {
-                if (localOffset + 30 > bytes.size || le32(bytes, localOffset) != 0x04034b50L) return null
+                if (localOffset + 30 > bytes.size || le32(bytes, localOffset) != 0x04034b50.toInt()) return null
                 val lNameLen = le16(bytes, localOffset + 26)
                 val lExtraLen = le16(bytes, localOffset + 28)
                 val dataStart = localOffset + 30 + lNameLen + lExtraLen
@@ -79,7 +79,7 @@ object ApkParser {
         while (offset + 8 <= data.size) {
             val type = le16(data, offset)
             val headerSize = le16(data, offset + 2)
-            val size = le32(data, offset + 4).toInt()
+            val size = le32(data, offset + 4)
             if (size < 8 || headerSize < 8 || offset + size > data.size) break
             when (type) {
                 0x0001 -> strings = readStringPool(data, offset, size, headerSize)
@@ -94,16 +94,16 @@ object ApkParser {
     }
 
     private fun readStringPool(b: ByteArray, start: Int, size: Int, headerSize: Int): List<String> {
-        val count = le32(b, start + 8).toInt()
-        val flags = le32(b, start + 16)
-        val stringsStart = le32(b, start + 20).toInt()
+        val count = le32(b, start + 8)
+        val flags = le32(b, start + 16).toLong()
+        val stringsStart = le32(b, start + 20)
         val utf8 = (flags and 0x100L) != 0L
         val offsetsStart = start + headerSize
         val result = mutableListOf<String>()
         for (i in 0 until count) {
             val e = offsetsStart + i * 4
             if (e + 4 > start + size || e + 4 > b.size) break
-            val rel = le32(b, e).toInt()
+            val rel = le32(b, e)
             val pos = start + stringsStart + rel
             if (pos >= start + size) continue
             decodeString(b, pos, utf8, start + size)?.let { result.add(it) }
@@ -113,7 +113,7 @@ object ApkParser {
 
     private fun findPackage(b: ByteArray, start: Int, size: Int, strings: List<String>): String? {
         if (start + 36 > b.size) return null
-        val nameIndex = le32(b, start + 20).toInt()
+        val nameIndex = le32(b, start + 20)
         if (nameIndex >= strings.size || strings[nameIndex] != "manifest") return null
         val attrStart = le16(b, start + 24)
         val attrSize = le16(b, start + 26)
@@ -122,10 +122,10 @@ object ApkParser {
         var p = start + 16 + attrStart
         for (i in 0 until attrCount) {
             if (p + 20 > b.size || p + 20 > start + size) return null
-            val attrNameIndex = le32(b, p + 4).toInt()
-            val rawValue = le32(b, p + 8)
+            val attrNameIndex = le32(b, p + 4)
+            val rawValue = le32(b, p + 8).toLong()
             if (attrNameIndex < strings.size && strings[attrNameIndex] == "package") {
-                val valueIndex = if (rawValue == 0xffffffffL) le32(b, p + 16).toInt() else rawValue.toInt()
+                val valueIndex = if (rawValue == 0xffffffffL) le32(b, p + 16) else rawValue.toInt()
                 if (valueIndex < strings.size) {
                     val value = strings[valueIndex]
                     if (value.matches(Regex("^[A-Za-z0-9_.]+$")) && value.contains(".")) return value
@@ -163,7 +163,7 @@ object ApkParser {
     }
 
     private fun le16(b: ByteArray, i: Int): Int = (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8)
-    private fun le32(b: ByteArray, i: Int): Long =
-        (b[i].toLong() and 0xff) or ((b[i + 1].toLong() and 0xff) shl 8) or
-            ((b[i + 2].toLong() and 0xff) shl 16) or ((b[i + 3].toLong() and 0xff) shl 24)
+    private fun le32(b: ByteArray, i: Int): Int =
+        (b[i].toInt() and 0xff) or ((b[i + 1].toInt() and 0xff) shl 8) or
+            ((b[i + 2].toInt() and 0xff) shl 16) or ((b[i + 3].toInt() and 0xff) shl 24)
 }

@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.adbhelper.android.model.MainViewModel
+import com.adbhelper.android.model.OpResult
 import com.adbhelper.android.model.getDisplayMessage
 import kotlinx.coroutines.launch
 import java.io.File
@@ -75,7 +76,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                             vm.showToast("正在截图…")
                             val r = vm.withDevice { it.screenshot() }
                             when (r) {
-                                is Result.Success -> {
+                                is OpResult.Ok -> {
                                     val f = File(context.cacheDir, "screenshot-${System.currentTimeMillis()}.png")
                                     f.writeBytes(r.value)
                                     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", f)
@@ -85,7 +86,7 @@ fun SettingsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                                     }
                                     context.startActivity(intent)
                                 }
-                                is Result.Failure -> vm.showToast(r.exception.getDisplayMessage())
+                                is OpResult.Err -> vm.showToast(r.exception.getDisplayMessage())
                             }
                         }
                     }, Modifier.weight(1f))
