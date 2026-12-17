@@ -36,14 +36,14 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon --stacktrace
-          ls -lh app/build/outputs/apk/release/
+          ./gradlew assembleDebug --no-daemon --stacktrace
+          ls -lh app/build/outputs/apk/debug/
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: ADBHelper-android-APK
-          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
       - name: Publish APK to GitHub Release
@@ -51,7 +51,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
           VERSION=$(grep 'versionName' android/app/build.gradle | head -1 | grep -o '"[0-9.]*"' | tr -d '"')
           BUILD_NUM=${{ github.run_number }}
           TAG="v${VERSION}-android-b${BUILD_NUM}"
@@ -67,7 +67,7 @@ jobs:
           [ -z "$CHANGES" ] && CHANGES="- 初始 Android 版本"
 
           NOTES=$(cat <<EOF
-          Android 版 ADB 助手（未签名 APK，可直接安装）。
+          Android 版 ADB 助手（debug 签名，可直接 adb install 安装）。
 
           - 版本：${VERSION}（构建 #${BUILD_NUM}）
           - 提交：${{ github.sha }}
