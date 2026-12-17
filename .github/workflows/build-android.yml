@@ -77,3 +77,14 @@ jobs:
           )
           gh release create "$TAG" "$APK" --title "$TITLE" --notes "$NOTES" --latest=false
           echo "Release: https://github.com/${{ github.repository }}/releases/tag/$TAG"
+
+      # 把 APK 挂到当前 latest release 上，让最新发布页同时有 IPA 和 APK
+      - name: Attach APK to latest release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+          LATEST=$(gh release view --json tagName --jq .tagName)
+          gh release upload "$LATEST" "$APK#ADBHelper-android.apk" --clobber
+          echo "APK attached to latest release: $LATEST"

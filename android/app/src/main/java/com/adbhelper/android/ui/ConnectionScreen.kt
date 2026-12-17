@@ -1,8 +1,8 @@
 package com.adbhelper.android.ui
 
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -10,7 +10,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,16 +22,16 @@ import com.adbhelper.android.model.MainViewModel
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun ConnectionScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
+fun ConnectionScreen(vm: MainViewModel) {
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf("5555") }
     var connecting by remember { mutableStateOf(false) }
     var confirmDelete by remember { mutableStateOf<ConnectionRecord?>(null) }
 
-    Column(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         // 连接卡片
         AppCard {
-            SectionHeader("连接车机", Icons.Default.Link, "输入 IP 与端口，或从下方历史记录快速连接")
+            SectionHeader("连接车机", Icons.Default.Wifi, "输入 IP 与端口，或从历史记录快速连接")
             OutlinedTextField(
                 value = host,
                 onValueChange = { host = it },
@@ -42,7 +41,7 @@ fun ConnectionScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = AppColors.Mint,
-                    focusedLabelColor = AppColors.Mint
+                    focusedLabelColor = AppColors.MintDark
                 )
             )
             OutlinedTextField(
@@ -53,7 +52,7 @@ fun ConnectionScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = AppColors.Mint,
-                    focusedLabelColor = AppColors.Mint
+                    focusedLabelColor = AppColors.MintDark
                 )
             )
             GradientButton(
@@ -63,10 +62,10 @@ fun ConnectionScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     val p = port.toIntOrNull()
                     if (host.isBlank() || p == null) {
                         vm.showToast("请填写有效的 IP 和端口")
-                        return@GradientButton
+                    } else {
+                        connecting = true
+                        vm.connect(host.trim(), p) { connecting = false }
                     }
-                    connecting = true
-                    vm.connect(host.trim(), p) { connecting = false }
                 },
                 modifier = Modifier.fillMaxWidth()
             )
@@ -91,7 +90,7 @@ fun ConnectionScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     items(vm.history) { record ->
                         Row(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(20.dp))
+                                .clip(ChipShape)
                                 .background(AppColors.BlueSoft)
                                 .combinedClickable(
                                     onClick = {
@@ -121,7 +120,7 @@ fun ConnectionScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 InfoRow(Icons.Default.Build, "品牌", info["ro.product.brand"] ?: "-")
                 InfoRow(Icons.Default.PhoneAndroid, "型号", info["ro.product.model"] ?: "-")
                 InfoRow(Icons.Default.Memory, "安卓版本", info["ro.build.version.release"] ?: "-")
-                InfoRow(Icons.Default.Numbers, "SDK", info["ro.build.version.sdk"] ?: "-")
+                InfoRow(Icons.Default.Tag, "SDK", info["ro.build.version.sdk"] ?: "-")
             }
         }
     }

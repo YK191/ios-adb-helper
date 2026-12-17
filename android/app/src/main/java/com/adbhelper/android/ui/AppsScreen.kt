@@ -5,18 +5,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -30,7 +26,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 @Composable
-fun AppsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
+fun AppsScreen(vm: MainViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
@@ -38,9 +34,21 @@ fun AppsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     var loading by remember { mutableStateOf(false) }
     var confirmUninstall by remember { mutableStateOf<AppInfo?>(null) }
     var actionMenu by remember { mutableStateOf<AppInfo?>(null) }
+    var pendingInstall by remember { mutableStateOf<Quadruple<String, String, String, String>?>(null) }
 
-    // 位置选择弹窗状态
-    var pendingInstall by remember { mutableStateOf<Quadruple<String, String, String, String>?>(null) } // localPath, remote, packageName, displayName
+    fun loadApps() {
+        scope.launch {
+            loading = true
+            val result = vm.withDevice { it.listPackages(false) }
+            loading = false
+            when (result) {
+                is OpResult.Ok -> apps = result.value.sortedBy { it.packageName }
+                is OpResult.Err -> vm.showToast(result.exception.getDisplayMessage())
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) { loadApps() }
 
     val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -60,26 +68,12 @@ fun AppsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             if (isXpeng && !installed && canChooseLocation(pkg)) {
                 pendingInstall = Quadruple(localPath, "", pkg, File(localPath).name)
             } else {
-                installFromLocal(vm, scope, localPath, pkg, null) { apps = loadApps(vm) }
+                installFromLocal(vm, scope, localPath, pkg, null) { loadApps() }
             }
         }
     }
 
-    fun loadApps() {
-        scope.launch {
-            loading = true
-            val result = vm.withDevice { it.listPackages(false) }
-            loading = false
-            when (result) {
-                is OpResult.Ok -> apps = result.value.sortedBy { it.packageName }
-                is OpResult.Err -> vm.showToast(result.exception.getDisplayMessage())
-            }
-        }
-    }
-
-    LaunchedEffect(Unit) { loadApps() }
-
-    Column(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         AppCard {
             SectionHeader("应用管理", Icons.Default.Apps, "搜索、安装、卸载、启动")
             OutlinedTextField(
@@ -90,11 +84,13 @@ fun AppsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 modifier = Modifier.fillMaxWidth(),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedBorderColor = AppColors.Mint,
-                    focusedLabelColor = AppColors.Mint
+                    focusedLabelColor = AppColors.MintDark
                 )
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                GradientButton("安装 APK", Icons.Default.InstallMobile, { apkPicker.launch("application/vnd.android.package-archive") }, Modifier.weight(1f))
+                GradientButton("安装 APK", Icons.Default.InstallMobile, {
+                    apkPicker.launch("application/vnd.android.package-archive")
+                }, Modifier.weight(1f))
                 SoftButton("刷新", Icons.Default.Refresh, { loadApps() }, Modifier.weight(1f))
             }
         }
@@ -106,25 +102,28 @@ fun AppsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         }
 
         val filtered = apps.filter { it.packageName.contains(query, ignoreCase = true) }
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(filtered) { app ->
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            filtered.forEach { app ->
                 AppCard {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Box(
                             Modifier.size(40.dp).clip(RoundedCornerShape(10.dp)).background(AppColors.MintSoft),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text(app.packageName.take(1).uppercase(), color = AppColors.Mint, fontWeight = FontWeight.Bold)
+                            Text(app.packageName.take(1).uppercase(), color = AppColors.MintDark, fontWeight = FontWeight.Bold)
                         }
                         Column(Modifier.weight(1f)) {
                             Text(app.packageName, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             if (app.isSystem) Text("系统应用", fontSize = 10.sp, color = AppColors.Muted)
                         }
                         IconButton(onClick = { actionMenu = app }) {
-                            Icon(Icons.Default.MoreVert, "操作", tint = AppColors.Mint)
+                            Icon(Icons.Default.MoreVert, "操作", tint = AppColors.MintDark)
                         }
                     }
                 }
+            }
+            if (filtered.isEmpty() && !loading) {
+                Text("没有应用", fontSize = 12.sp, color = AppColors.Muted, modifier = Modifier.padding(vertical = 12.dp))
             }
         }
     }
@@ -179,33 +178,24 @@ fun AppsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     }
 
     // 小鹏安装位置选择
-    pendingInstall?.let { (localPath, remote, pkg, name) ->
+    pendingInstall?.let { pending ->
         AlertDialog(
-            onDismissRequest = {
-                pendingInstall = null
-                scope.launch { vm.withDevice { it.shell("rm -f $remote") } }
-            },
+            onDismissRequest = { pendingInstall = null },
             title = { Text("选择安装位置") },
-            text = {
-                Text("首次安装「$pkg」选择位置。选好后会在后台上传并静默安装。")
-            },
-            textContentColor = AppColors.Muted,
+            text = { Text("首次安装「${pending.third}」选择位置。选好后会在后台上传并静默安装。") },
             confirmButton = {
                 TextButton(onClick = {
                     pendingInstall = null
-                    installFromLocal(vm, scope, localPath, pkg, 0) { apps = loadApps(vm) } // 桌面
-                }) { Text("车机桌面（默认）") }
+                    installFromLocal(vm, scope, pending.first, pending.third, 0) { loadApps() } // 桌面
+                }) { Text("车机桌面（默认）", color = AppColors.MintDark) }
             },
             dismissButton = {
                 Row {
                     TextButton(onClick = {
                         pendingInstall = null
-                        installFromLocal(vm, scope, localPath, pkg, 8) { apps = loadApps(vm) } // X-Pad
-                    }) { Text("X-Pad") }
-                    TextButton(onClick = {
-                        pendingInstall = null
-                        pendingInstall = null
-                    }) { Text("取消") }
+                        installFromLocal(vm, scope, pending.first, pending.third, 8) { loadApps() } // X-Pad
+                    }) { Text("X-Pad", color = AppColors.Blue) }
+                    TextButton(onClick = { pendingInstall = null }) { Text("取消") }
                 }
             }
         )
@@ -219,7 +209,7 @@ private fun installFromLocal(
     localPath: String,
     pkg: String,
     appType: Int?,
-    onDone: suspend () -> Unit
+    onDone: () -> Unit
 ) {
     scope.launch {
         vm.showToast("正在上传安装包…")

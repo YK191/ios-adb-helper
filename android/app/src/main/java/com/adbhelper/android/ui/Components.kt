@@ -2,11 +2,9 @@ package com.adbhelper.android.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -14,10 +12,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+/// iOS AppCard：padding 14、圆角 16 continuous、卡片底色，与 iOS 端一致。
 @Composable
 fun AppCard(content: @Composable ColumnScope.() -> Unit) {
     Column(
@@ -25,12 +25,13 @@ fun AppCard(content: @Composable ColumnScope.() -> Unit) {
             .fillMaxWidth()
             .clip(CardShape)
             .background(AppColors.Surface)
-            .padding(16.dp),
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
         content = content
     )
 }
 
+/// iOS SectionHeader：圆角 tint 底图标 + 标题 + 副标题。
 @Composable
 fun SectionHeader(title: String, icon: ImageVector, subtitle: String? = null, tint: Color = AppColors.Mint) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -38,7 +39,7 @@ fun SectionHeader(title: String, icon: ImageVector, subtitle: String? = null, ti
             modifier = Modifier
                 .size(34.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(tint.copy(alpha = 0.12f)),
+                .background(tint.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(18.dp))
@@ -52,43 +53,49 @@ fun SectionHeader(title: String, icon: ImageVector, subtitle: String? = null, ti
     }
 }
 
+/// iOS GradientButton：整个按钮铺 accentGradient（mint→blue），白字。
 @Composable
 fun GradientButton(text: String, icon: ImageVector? = null, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Button(
         onClick = onClick,
         modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Color.Transparent),
-        contentPadding = ButtonDefaults.ContentPadding
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
-                .background(MintGradient)
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(10.dp))
+                .background(AccentGradient)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (icon != null) Icon(icon, null, modifier = Modifier.size(16.dp))
-                Text(text, color = Color.White, fontWeight = FontWeight.Medium)
+                if (icon != null) Icon(icon, null, modifier = Modifier.size(16.dp), tint = Color.White)
+                Text(text, color = Color.White, fontWeight = FontWeight.SemiBold)
             }
         }
     }
 }
 
+/// iOS SoftButton：tint 12% 底 + tint 文字。
 @Composable
 fun SoftButton(text: String, icon: ImageVector? = null, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    OutlinedButton(
+    Button(
         onClick = onClick,
         modifier = modifier,
-        colors = ButtonDefaults.outlinedButtonColors(
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
             containerColor = AppColors.MintSoft,
             contentColor = AppColors.MintDark
         ),
-        border = ButtonDefaults.outlinedButtonBorder.copy(width = 0.dp)
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        elevation = ButtonDefaults.buttonElevation(defaultElevation = 0.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             if (icon != null) Icon(icon, null, modifier = Modifier.size(16.dp))
-            Text(text)
+            Text(text, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -106,6 +113,6 @@ fun InfoRow(icon: ImageVector, title: String, value: String) {
     }
 }
 
-/** 简化 clickable 调用（避免每次写 interactionSource 等参数）。 */
+/** 简化 clickable 调用。 */
 inline fun Modifier.androidClickable(noinline onClick: () -> Unit): Modifier =
     this.clickable(onClick = onClick, role = Role.Button)
