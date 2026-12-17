@@ -11,7 +11,10 @@ enum ShellCommandSanitizer {
     struct Hint: Error { let message: String }
 
     static func sanitize(_ raw: String) -> Result<String, Hint> {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        // 整条命令被一对引号包裹时先剥掉：adbd 收到 shell:'...' 会把
+        // 带引号的整串当成一个可执行文件路径，报 "inaccessible or not found"。
+        text = stripOuterQuotes(text)
         let tokens = text.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         guard let first = tokens.first, first.lowercased() == "adb" else {
             return .success(text)
@@ -38,17 +41,29 @@ enum ShellCommandSanitizer {
         let remainder = rest.dropFirst().joined(separator: " ")
 
         if sub == "shell" {
-            let cmd = remainder.trimmingCharacters(in: .whitespaces)
+            var cmd = remainder.trimmingCharacters(in: .whitespaces)
             guard !cmd.isEmpty else {
                 return .failure(Hint(message: "「\(text)」只有 adb shell，没有具体命令"))
             }
-            return .success(cmd)
+            return .success(stripOuterQuotes(cmd))
         }
         // 这些子命令在 adb 里就是转发到设备执行的，直接透传。
         if ["logcat", "bugreport"].contains(sub) {
             return .success(sub + (remainder.isEmpty ? "" : " ") + remainder)
         }
         return .failure(Hint(message: "「adb \(sub)」是电脑端的 adb 工具命令，无法在设备 shell 里执行。设备端命令请去掉「adb shell 」前缀后输入，例如「input keyevent 3」。"))
+    }
+
+    /// 剥掉整条命令外层的配对引号（'...' 或 "..."），保留内部引号不变。
+    private static func stripOuterQuotes(_ text: String) -> String {
+        guard text.count >= 2 else { return text }
+        let chars = Array(text)
+        if (chars.first == "'" && chars.last == "'") ||
+            (chars.first == "\"" && chars.last == "\"") {
+            return String(chars.dropFirst().dropLast())
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
     }
 }
 
