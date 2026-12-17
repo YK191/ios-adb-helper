@@ -12,6 +12,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,7 +65,6 @@ fun ShellScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                 placeholder = { Text("input keyevent 3") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
-                fontFamily = FontFamily.Monospace,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { runCommand(input) }),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -123,8 +123,7 @@ fun ShellScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     item {
                         Text(
                             output.ifEmpty { "在此显示命令输出…" },
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
+                                        fontSize = 12.sp,
                             color = Color(0xFFB8E986)
                         )
                     }
@@ -140,8 +139,7 @@ fun ShellScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
                     items(history.take(12)) { item ->
                         Text(
                             item,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
+                                        fontSize = 11.sp,
                             color = AppColors.Muted,
                             modifier = Modifier
                                 .fillMaxWidth()
