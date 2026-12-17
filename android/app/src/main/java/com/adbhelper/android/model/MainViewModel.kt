@@ -57,7 +57,7 @@ class MainViewModel : ViewModel() {
             _status.value = "正在连接 $host:$port"
             val result = withContext(Dispatchers.IO) {
                 try { OpResult.Ok(device.connect(host, port)) }
-                catch (e: Exception) { OpResult.Err<String>(e) }
+                catch (e: Exception) { OpResult.Err(e) }
             }
             when (result) {
                 is OpResult.Ok -> {
@@ -81,9 +81,7 @@ class MainViewModel : ViewModel() {
     }
 
     fun disconnect() {
-        synchronized(deviceLock) {
-            device.disconnect()
-        }
+        device.disconnect()
         _isConnected.value = false
         _status.value = "未连接"
         _deviceInfo.value = emptyMap()
@@ -194,7 +192,7 @@ class MainViewModel : ViewModel() {
     suspend fun runShell(command: String): OpResult<String> = withContext(Dispatchers.IO) {
         deviceMutex.lock()
         try { OpResult.Ok(device.shell(command, 60)) }
-        catch (e: Exception) { OpResult.Err<String>(e) }
+        catch (e: Exception) { OpResult.Err(e) }
         finally { deviceMutex.unlock() }
     }
 
@@ -202,7 +200,7 @@ class MainViewModel : ViewModel() {
     suspend fun <T> withDevice(action: suspend (AdbDevice) -> T): OpResult<T> = withContext(Dispatchers.IO) {
         deviceMutex.lock()
         try { OpResult.Ok(action(device)) }
-        catch (e: Exception) { OpResult.Err<T>(e) }
+        catch (e: Exception) { OpResult.Err(e) }
         finally { deviceMutex.unlock() }
     }
 

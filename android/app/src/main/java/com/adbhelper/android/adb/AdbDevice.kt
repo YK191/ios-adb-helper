@@ -23,7 +23,7 @@ class AdbDevice {
     /** 连接并完成 RSA 握手。返回 banner。 */
     suspend fun connect(host: String, port: Int): String = withContext(Dispatchers.IO) {
         socket.connect(host, port)
-        socket.sendPacket(AdbCommand.CNXN, AdbCommand.VERSION, AdbCommand.MAX_PAYLOAD, ("host::" + '0.toChar()).toByteArray())
+        socket.sendPacket(AdbCommand.CNXN, AdbCommand.VERSION, AdbCommand.MAX_PAYLOAD, ("host::" + '\u0000').toByteArray())
 
         var packet = socket.readPacket()
         if (packet.command == AdbCommand.CNXN) return@withContext banner(packet.payload)
@@ -64,7 +64,7 @@ class AdbDevice {
 
     private fun openService(service: String): AdbStream {
         val localId = nextId.getAndIncrement().let { if (it == 0) 1 else it }
-        socket.sendPacket(AdbCommand.OPEN, localId, 0, (service + "\0").toByteArray(Charsets.UTF_8))
+        socket.sendPacket(AdbCommand.OPEN, localId, 0, (service + '\u0000').toByteArray(Charsets.UTF_8))
         // OPEN 的回复是 OKAY/FAIL，此时还不知道 remote id
         val reply = takeOpenReply(localId)
         if (reply.command == AdbCommand.FAIL) {
