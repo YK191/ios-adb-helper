@@ -178,7 +178,7 @@ fun AppsScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     }
 
     // 小鹏安装位置选择
-    pendingInstall?.let { (localPath, _, pkg, name) ->
+    pendingInstall?.let { (localPath, remote, pkg, name) ->
         AlertDialog(
             onDismissRequest = {
                 pendingInstall = null

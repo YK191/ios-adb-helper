@@ -34,7 +34,18 @@ fun FilesScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     var loading by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<RemoteFile?>(null) }
 
-    val uploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+    val load: () -> Unit = {
+        scope.launch {
+            loading = true
+            val result = vm.withDevice { it.listFiles(path) }
+            loading = false
+            when (result) {
+                is OpResult.Ok -> files = result.value
+                is OpResult.Err -> vm.showToast(result.exception.getDisplayMessage())
+            }
+        }
+    }
+        val uploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             val local = try {
@@ -53,17 +64,6 @@ fun FilesScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
         }
     }
 
-    fun load() {
-        scope.launch {
-            loading = true
-            val result = vm.withDevice { it.listFiles(path) }
-            loading = false
-            when (result) {
-                is OpResult.Ok -> files = result.value
-                is OpResult.Err -> vm.showToast(result.exception.getDisplayMessage())
-            }
-        }
-    }
     LaunchedEffect(path) { load() }
 
     Column(modifier = modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {

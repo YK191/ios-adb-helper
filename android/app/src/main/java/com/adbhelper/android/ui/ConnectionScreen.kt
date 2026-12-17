@@ -6,7 +6,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CapsuleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
@@ -75,7 +75,7 @@ fun ConnectionScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box(
-                    Modifier.size(8.dp).clip(CapsuleShape()).background(
+                    Modifier.size(8.dp).clip(RoundedCornerShape(50)).background(
                         if (vm.isConnected.value) AppColors.Mint else AppColors.Faint
                     )
                 )

@@ -218,7 +218,7 @@ class MainViewModel : ViewModel() {
     }
 }
 
-fun Exception.getDisplayMessage(): String = when (this) {
+fun Throwable.getDisplayMessage(): String = when (this) {
     is AdbException -> message ?: "设备错误"
     else -> message ?: "未知错误"
 }

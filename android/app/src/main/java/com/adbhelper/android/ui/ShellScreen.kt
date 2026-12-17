@@ -35,19 +35,20 @@ fun ShellScreen(vm: MainViewModel, modifier: Modifier = Modifier) {
     val history = remember { mutableStateListOf<String>() }
     val scope = rememberCoroutineScope()
 
-    fun runCommand(text: String) {
+    val runCommand: (String) -> Unit = { text ->
         val command = text.trim()
-        if (command.isEmpty()) return
-        input = ""
-        history.add(0, command)
-        while (history.size > 50) history.removeAt(history.size - 1)
-        running = true
-        scope.launch {
-            val result = vm.runShell(command)
-            running = false
-            output = when (result) {
-                is OpResult.Ok -> result.value.ifEmpty { "（无输出）" }
-                is OpResult.Err -> "错误：${result.exception.getDisplayMessage()}"
+        if (command.isNotEmpty()) {
+            input = ""
+            history.add(0, command)
+            while (history.size > 50) history.removeAt(history.size - 1)
+            running = true
+            scope.launch {
+                val result = vm.runShell(command)
+                running = false
+                output = when (result) {
+                    is OpResult.Ok -> result.value.ifEmpty { "（无输出）" }
+                    is OpResult.Err -> "错误：${result.exception.getDisplayMessage()}"
+                }
             }
         }
     }
