@@ -1,0 +1,77 @@
+name: Build Android ADB Helper APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+    paths:
+      - 'android/**'
+      - '.github/workflows/build-android.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    if: ${{ !contains(github.event.head_commit.message, '[skip ci]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+          ls -lh app/build/outputs/apk/release/
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ADBHelper-android-APK
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          VERSION=$(grep 'versionName' android/app/build.gradle | head -1 | grep -o '"[0-9.]*"' | tr -d '"')
+          BUILD_NUM=${{ github.run_number }}
+          TAG="v${VERSION}-android-b${BUILD_NUM}"
+          TITLE="ADB Helper Android ${VERSION} · build ${BUILD_NUM}"
+
+          git fetch --tags --force >/dev/null 2>&1 || true
+          PREV_TAG=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
+          if [ -n "$PREV_TAG" ]; then
+            CHANGES=$(git log "${PREV_TAG}..HEAD" --pretty=format:'- %s' 2>/dev/null || true)
+          else
+            CHANGES=$(git log -8 --pretty=format:'- %s' 2>/dev/null || true)
+          fi
+          [ -z "$CHANGES" ] && CHANGES="- 初始 Android 版本"
+
+          NOTES=$(cat <<EOF
+          Android 版 ADB 助手（未签名 APK，可直接安装）。
+
+          - 版本：${VERSION}（构建 #${BUILD_NUM}）
+          - 提交：${{ github.sha }}
+
+          ${CHANGES}
+          EOF
+          )
+          gh release create "$TAG" "$APK" --title "$TITLE" --notes "$NOTES" --latest=false
+          echo "Release: https://github.com/${{ github.repository }}/releases/tag/$TAG"
