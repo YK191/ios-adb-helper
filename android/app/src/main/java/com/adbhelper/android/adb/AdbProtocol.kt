@@ -1,0 +1,226 @@
+package com.adbhelper.android.adb
+
+import java.io.DataInputStream
+import java.io.IOException
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.security.KeyFactory
+import java.security.Signature
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
+
+/** ADB 协议错误。 */
+class AdbException(message: String, val kind: Kind = Kind.DEVICE) : Exception(message) {
+    enum class Kind { CONNECTION, PROTOCOL, AUTH, TIMEOUT, IO, DEVICE }
+}
+
+object AdbCommand {
+    const val CNXN: Int = 0x4e584e43 // "CNXN" little endian
+    const val AUTH: Int = 0x48545541 // "AUTH"
+    const val OPEN: Int = 0x4e45504f // "OPEN"
+    const val OKAY: Int = 0x59414b4f // "OKAY"
+    const val CLSE: Int = 0x45534c43 // "CLSE"
+    const val WRTE: Int = 0x45545257 // "WRTE"
+    const val FAIL: Int = 0x4c494146 // "FAIL"
+
+    const val AUTH_TOKEN = 1
+    const val AUTH_SIGNATURE = 2
+    const val AUTH_PUBLIC_KEY = 3
+
+    const val VERSION = 0x0100_0000
+    const val MAX_PAYLOAD = 1024 * 1024
+
+    fun name(cmd: Int): String {
+        val b = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(cmd).array()
+        return String(b, Charsets.US_ASCII)
+    }
+}
+
+data class AdbPacket(val command: Int, val arg0: Int, val arg1: Int, val payload: ByteArray)
+
+/** 同步 TCP 传输（所有调用必须在单线程/串行协程上下文执行）。 */
+class AdbSocket {
+    private var socket: Socket? = null
+    private var input: DataInputStream? = null
+    private var output: OutputStream? = null
+    private val buffer = java.io.ByteArrayOutputStream()
+
+    val isOpen: Boolean get() = socket?.isConnected == true && socket?.isClosed == false
+
+    fun connect(host: String, port: Int) {
+        close()
+        try {
+            val s = Socket()
+            s.connect(InetSocketAddress(host, port), 15_000)
+            s.soTimeout = 30_000
+            s.tcpNoDelay = true
+            socket = s
+            input = DataInputStream(s.getInputStream())
+            output = s.getOutputStream()
+        } catch (e: SocketTimeoutException) {
+            throw AdbException("连接超时：请确认 IP 和端口", AdbException.Kind.CONNECTION)
+        } catch (e: IOException) {
+            throw AdbException("无法连接 $host:$port — ${e.message}", AdbException.Kind.CONNECTION)
+        }
+    }
+
+    fun setReadTimeout(seconds: Int) {
+        try { socket?.soTimeout = seconds * 1000 } catch (_: Exception) {}
+    }
+
+    fun sendPacket(command: Int, arg0: Int, arg1: Int = 0, payload: ByteArray = ByteArray(0)) {
+        val header = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+        header.putInt(command)
+        header.putInt(arg0)
+        header.putInt(arg1)
+        header.putInt(payload.size)
+        var checksum = 0
+        for (b in payload) checksum = (checksum + (b.toInt() and 0xff)) and 0xffffffff
+        header.putInt(checksum)
+        header.putInt(command xor -1)
+        try {
+            output!!.write(header.array())
+            output!!.write(payload)
+            output!!.flush()
+        } catch (e: SocketTimeoutException) {
+            throw AdbException("发送超时", AdbException.Kind.TIMEOUT)
+        } catch (e: IOException) {
+            throw AdbException("发送失败：${e.message}", AdbException.Kind.IO)
+        }
+    }
+
+    fun readPacket(): AdbPacket {
+        while (true) {
+            val buffered = buffer.toByteArray()
+            if (buffered.size >= 24) {
+                val len = ByteBuffer.wrap(buffered, 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
+                if (len > AdbCommand.MAX_PAYLOAD) {
+                    throw AdbException("数据包过大", AdbException.Kind.PROTOCOL)
+                }
+                if (buffered.size >= 24 + len) {
+                    val bb = ByteBuffer.wrap(buffered).order(ByteOrder.LITTLE_ENDIAN)
+                    val cmd = bb.int
+                    val a0 = bb.int
+                    val a1 = bb.int
+                    val dataLen = bb.int
+                    bb.int // checksum
+                    val magic = bb.int
+                    val payload = buffered.copyOfRange(24, 24 + dataLen)
+                    // 消费已读的字节
+                    buffer.reset()
+                    buffer.write(buffered, 24 + dataLen, buffered.size - 24 - dataLen)
+                    if (magic != (cmd xor -1)) {
+                        throw AdbException("收到损坏的数据包", AdbException.Kind.PROTOCOL)
+                    }
+                    return AdbPacket(cmd, a0, a1, payload)
+                }
+            }
+            val chunk = ByteArray(64 * 1024)
+            val n = try {
+                input!!.read(chunk)
+            } catch (e: SocketTimeoutException) {
+                throw AdbException("等待设备响应超时", AdbException.Kind.TIMEOUT)
+            } catch (e: IOException) {
+                throw AdbException("读取失败：${e.message}", AdbException.Kind.IO)
+            }
+            if (n > 0) buffer.write(chunk, 0, n)
+            else if (n < 0) throw AdbException("连接已关闭", AdbException.Kind.CONNECTION)
+        }
+    }
+
+    /** 把包塞回缓冲，供后续读取。 */
+    fun pushBack(packet: AdbPacket) {
+        val header = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+        header.putInt(packet.command)
+        header.putInt(packet.arg0)
+        header.putInt(packet.arg1)
+        header.putInt(packet.payload.size)
+        var checksum = 0
+        for (b in packet.payload) checksum = (checksum + (b.toInt() and 0xff)) and 0xffffffff
+        header.putInt(checksum)
+        header.putInt(packet.command xor -1)
+        val all = header.array() + packet.payload
+        val existing = buffer.toByteArray()
+        buffer.reset()
+        buffer.write(all)
+        buffer.write(existing)
+    }
+
+    /** 读取指定 stream 的下一个包，忽略属于其他 stream 的包（缓存起来）。 */
+    fun readPacketFor(localId: Int, remoteId: Int, pendingPackets: MutableList<AdbPacket>): AdbPacket {
+        // 先看缓存
+        fun belongs(p: AdbPacket): Boolean {
+            if ((p.arg1 == localId && p.arg0 == remoteId) ||
+                (p.arg0 == localId && p.arg1 == remoteId)) return true
+            // 个别 ROM 的 OKAY 只填一个 id，另一个为 0
+            return (p.arg1 == localId && p.arg0 == 0) ||
+                (p.arg0 == localId && p.arg1 == 0)
+        }
+        val cachedIndex = pendingPackets.indexOfFirst(::belongs)
+        if (cachedIndex >= 0) return pendingPackets.removeAt(cachedIndex)
+
+        while (true) {
+            val packet = readPacket()
+            if (belongs(packet)) return packet
+            pendingPackets.add(packet)
+        }
+    }
+
+    fun close() {
+        try { socket?.close() } catch (_: Exception) {}
+        socket = null
+        input = null
+        output = null
+        buffer.reset()
+    }
+}
+
+/** ADB RSA 认证（PKCS#1 v1.5 / SHA-1）。 */
+object AdbAuth {
+    fun sign(token: ByteArray): ByteArray {
+        return try {
+            val keyBytes = Base64.getDecoder().decode(AdbKeyData.PRIVATE_KEY_BASE64)
+            // AdbKeyData 是 PKCS#1 (RSA PRIVATE KEY)，转成 PKCS#8 供 Java KeyFactory 使用
+            val pkcs8 = pkcs1ToPkcs8(keyBytes)
+            val key = KeyFactory.getInstance("RSA").generatePrivate(PKCS8EncodedKeySpec(pkcs8))
+            val sig = Signature.getInstance("SHA1withRSA")
+            sig.initSign(key)
+            sig.update(token)
+            sig.sign()
+        } catch (e: Exception) {
+            throw AdbException("签名失败：${e.message}", AdbException.Kind.AUTH)
+        }
+    }
+
+    val publicKey: ByteArray
+        get() = try {
+            Base64.getDecoder().decode(AdbKeyData.PUBLIC_KEY_BASE64)
+        } catch (_: Exception) { ByteArray(0) }
+
+    /** 把 PKCS#1 RSAPrivateKey 包装成 PKCS#8 PrivateKeyInfo。 */
+    private fun pkcs1ToPkcs8(pkcs1: ByteArray): ByteArray {
+        // PKCS#8 = SEQUENCE { INTEGER 0, AlgorithmIdentifier, OCTET STRING pkcs1 }
+        // AlgorithmIdentifier for rsaEncryption = 30 0d 06 09 2a 86 48 86 f7 0d 01 01 01 05 00
+        val alg = byteArrayOf(
+            0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86.toByte(), 0x48, 0x86.toByte(),
+            0xf7.toByte(), 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00
+        )
+        val octet = encodeTlv(0x04, pkcs1)
+        val body = byteArrayOf(0x02, 0x01, 0x00) + alg + octet
+        return encodeTlv(0x30, body)
+    }
+
+    private fun encodeTlv(tag: Int, content: ByteArray): ByteArray {
+        val lenBytes = when {
+            content.size < 128 -> byteArrayOf(content.size.toByte())
+            content.size < 256 -> byteArrayOf(0x81.toByte(), content.size.toByte())
+            else -> byteArrayOf(0x82.toByte(), (content.size ushr 8).toByte(), content.size.toByte())
+        }
+        return byteArrayOf(tag.toByte()) + lenBytes + content
+    }
+}

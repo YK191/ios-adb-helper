@@ -14,4 +14,8 @@ DerivedData/
 pylibs/
 __pycache__/
 *.pyc
-android/
+# Android build artifacts
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
