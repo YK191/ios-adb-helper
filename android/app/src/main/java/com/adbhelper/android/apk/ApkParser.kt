@@ -1,69 +1,100 @@
 package com.adbhelper.android.apk
 
+import java.io.ByteArrayOutputStream
 import java.io.File
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
+import java.io.RandomAccessFile
 import java.util.zip.Inflater
+import kotlin.math.min
 
 /** 从 APK 本地解析包名（二进制 AndroidManifest.xml）。 */
 object ApkParser {
+    private const val MAX_MANIFEST_BYTES = 16 * 1024 * 1024
+
     fun packageName(path: String): String? {
         val manifest = extractManifest(File(path)) ?: return null
         return parsePackage(manifest)
     }
 
-    /** 从 ZIP 中定位 AndroidManifest.xml（通过 EOCD → central directory）。 */
-    private fun extractManifest(file: File): ByteArray? {
-        val bytes = file.readBytes()
-        // 找 EOCD (PK\x05\x06)，从尾部最多查 66KB
-        var eocd = -1
-        val lower = maxOf(0, bytes.size - 66_000 - 22)
-        for (i in bytes.indices.reversed()) {
-            if (i < lower) break
-            if (i + 4 <= bytes.size && bytes[i] == 0x50.toByte() && bytes[i + 1] == 0x4b.toByte() &&
-                bytes[i + 2] == 0x05.toByte() && bytes[i + 3] == 0x06.toByte()) {
-                eocd = i
-                break
+    /**
+     * 只读取 ZIP 的 EOCD、中央目录和 AndroidManifest.xml 条目，绝不把整个 APK 读进内存。
+     * 大 APK（几百 MB）在 256MB 堆限制下也能安全解析。
+     */
+    private fun extractManifest(file: File): ByteArray? = RandomAccessFile(file, "r").use { raf ->
+        val fileLen = raf.length()
+        // 1. 从尾部读取 EOCD (PK\x05\x06)，最多 66KB 注释 + 22 字节头
+        val tailLen = min(fileLen, 66_000L + 22L).toInt()
+        val tail = readAt(raf, fileLen - tailLen, tailLen) ?: return@use null
+        var eocdRel = -1
+        for (i in tail.indices.reversed()) {
+            if (i + 22 > tail.size || i + 4 > tail.size) continue
+            if (tail[i] == 0x50.toByte() && tail[i + 1] == 0x4b.toByte() &&
+                tail[i + 2] == 0x05.toByte() && tail[i + 3] == 0x06.toByte()
+            ) {
+                val commentLen = le16(tail, i + 20)
+                if (eocdRel < 0) eocdRel = i
+                if (i + 22 + commentLen == tail.size) {
+                    eocdRel = i // 注释长度完全吻合，确定是真正的 EOCD
+                    break
+                }
             }
         }
-        if (eocd < 0 || eocd + 22 > bytes.size) return null
-        val cdOffset = le32(bytes, eocd + 16)
-        val count = le16(bytes, eocd + 10)
+        if (eocdRel < 0) return@use null
+
+        val cdOffset = le32(tail, eocdRel + 16).toLong() and 0xffff_ffffL
+        val count = le16(tail, eocdRel + 10)
         var pos = cdOffset
         for (i in 0 until count) {
-            if (pos + 46 > bytes.size || le32(bytes, pos) != 0x02014b50.toInt()) break
-            val method = le16(bytes, pos + 10)
-            val compSize = le32(bytes, pos + 20)
-            val uncompSize = le32(bytes, pos + 24)
-            val nameLen = le16(bytes, pos + 28)
-            val extraLen = le16(bytes, pos + 30)
-            val commentLen = le16(bytes, pos + 32)
-            val localOffset = le32(bytes, pos + 42)
-            val nameStart = pos + 46
-            if (nameStart + nameLen > bytes.size) break
-            val name = String(bytes, nameStart, nameLen, Charsets.UTF_8)
+            val header = readAt(raf, pos, 46) ?: break
+            if (le32(header, 0) != 0x02014b50) break
+            val method = le16(header, 10)
+            val compSize = le32(header, 20).toLong() and 0xffff_ffffL
+            val uncompSize = le32(header, 24).toLong() and 0xffff_ffffL
+            val nameLen = le16(header, 28)
+            val extraLen = le16(header, 30)
+            val commentLen = le16(header, 32)
+            val localOffset = le32(header, 42).toLong() and 0xffff_ffffL
+            val name = readAt(raf, pos + 46, nameLen)?.toString(Charsets.UTF_8) ?: break
             if (name == "AndroidManifest.xml") {
-                if (localOffset + 30 > bytes.size || le32(bytes, localOffset) != 0x04034b50.toInt()) return null
-                val lNameLen = le16(bytes, localOffset + 26)
-                val lExtraLen = le16(bytes, localOffset + 28)
+                val local = readAt(raf, localOffset, 30) ?: return@use null
+                if (le32(local, 0) != 0x04034b50) return@use null
+                val lNameLen = le16(local, 26)
+                val lExtraLen = le16(local, 28)
                 val dataStart = localOffset + 30 + lNameLen + lExtraLen
-                if (dataStart + compSize > bytes.size) return null
-                val raw = bytes.copyOfRange(dataStart, dataStart + compSize)
-                return if (method == 0) raw else if (method == 8) inflateRaw(raw, uncompSize) else null
+                if (compSize <= 0 || compSize > MAX_MANIFEST_BYTES || uncompSize > MAX_MANIFEST_BYTES) return@use null
+                if (dataStart + compSize > fileLen) return@use null
+                val raw = readAt(raf, dataStart, compSize.toInt()) ?: return@use null
+                return@use if (method == 0) raw else if (method == 8) inflateRaw(raw) else null
             }
-            pos = nameStart + nameLen + extraLen + commentLen
+            pos += 46L + nameLen + extraLen + commentLen
         }
-        return null
+        null
     }
 
-    /** RAW deflate 解压。 */
-    private fun inflateRaw(data: ByteArray, expected: Int): ByteArray? {
-        val inflater = Inflater(true) // nowrap = true
+    private fun readAt(raf: RandomAccessFile, offset: Long, length: Int): ByteArray? {
+        if (offset < 0 || length < 0 || offset + length > raf.length()) return null
+        raf.seek(offset)
+        val buf = ByteArray(length)
+        raf.readFully(buf)
+        return buf
+    }
+
+    /** RAW deflate 解压（分块输出，避免一次性分配大数组）。 */
+    private fun inflateRaw(data: ByteArray): ByteArray? {
+        val inflater = Inflater(true)
         return try {
             inflater.setInput(data)
-            val out = ByteArray(maxOf(expected, 1024))
-            val n = inflater.inflate(out)
-            if (n <= 0 && !inflater.finished()) null else out.copyOfRange(0, n)
+            val out = ByteArrayOutputStream()
+            val chunk = ByteArray(16 * 1024)
+            while (!inflater.finished()) {
+                val n = inflater.inflate(chunk)
+                if (n > 0) {
+                    out.write(chunk, 0, n)
+                    if (out.size() > MAX_MANIFEST_BYTES) return null
+                } else if (inflater.needsInput() || inflater.needsDictionary()) {
+                    return null
+                }
+            }
+            out.toByteArray()
         } catch (_: Exception) {
             null
         } finally {
@@ -95,7 +126,7 @@ object ApkParser {
 
     private fun readStringPool(b: ByteArray, start: Int, size: Int, headerSize: Int): List<String> {
         val count = le32(b, start + 8)
-        val flags = le32(b, start + 16).toLong()
+        val flags = le32(b, start + 16).toLong() and 0xffff_ffffL
         val stringsStart = le32(b, start + 20)
         val utf8 = (flags and 0x100L) != 0L
         val offsetsStart = start + headerSize
@@ -123,7 +154,7 @@ object ApkParser {
         for (i in 0 until attrCount) {
             if (p + 20 > b.size || p + 20 > start + size) return null
             val attrNameIndex = le32(b, p + 4)
-            val rawValue = le32(b, p + 8).toLong()
+            val rawValue = le32(b, p + 8).toLong() and 0xffff_ffffL
             if (attrNameIndex < strings.size && strings[attrNameIndex] == "package") {
                 val valueIndex = if (rawValue == 0xffffffffL) le32(b, p + 16) else rawValue.toInt()
                 if (valueIndex < strings.size) {
