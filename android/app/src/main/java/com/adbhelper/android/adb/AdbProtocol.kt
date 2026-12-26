@@ -43,12 +43,81 @@ object AdbCommand {
 
 data class AdbPacket(val command: Int, val arg0: Int, val arg1: Int, val payload: ByteArray)
 
+/** 紧凑型可读字节缓冲：避免每次读包都整块复制（大文件传输时 O(n²) 卡顿）。 */
+internal class PacketBuffer {
+    private var data = ByteArray(128 * 1024)
+    private var start = 0
+    private var end = 0
+
+    val size: Int get() = end - start
+
+    fun ensure(extra: Int) {
+        if (data.size - end >= extra) return
+        val needed = size + extra
+        if (needed <= data.size && start > 0) {
+            System.arraycopy(data, start, data, 0, size)
+            start = 0
+            end = size
+            return
+        }
+        val grown = ByteArray(maxOf(needed, data.size * 2))
+        System.arraycopy(data, start, grown, 0, size)
+        data = grown
+        start = 0
+        end = size
+    }
+
+    fun append(bytes: ByteArray, offset: Int = 0, length: Int = bytes.size - offset) {
+        ensure(length)
+        System.arraycopy(bytes, offset, data, end, length)
+        end += length
+    }
+
+    fun prepend(bytes: ByteArray) {
+        if (start >= bytes.size) {
+            start -= bytes.size
+            System.arraycopy(bytes, 0, data, start, bytes.size)
+            return
+        }
+        val merged = ByteArray(size + bytes.size)
+        System.arraycopy(bytes, 0, merged, 0, bytes.size)
+        System.arraycopy(data, start, merged, bytes.size, size)
+        data = merged
+        start = 0
+        end = merged.size
+    }
+
+    fun intAt(offset: Int): Int {
+        val i = start + offset
+        return (data[i].toInt() and 0xff) or
+            ((data[i + 1].toInt() and 0xff) shl 8) or
+            ((data[i + 2].toInt() and 0xff) shl 16) or
+            ((data[i + 3].toInt() and 0xff) shl 24)
+    }
+
+    fun copyOfRange(from: Int, to: Int): ByteArray =
+        data.copyOfRange(start + from, start + to)
+
+    fun consume(count: Int) {
+        start += count
+        if (start == end) {
+            start = 0
+            end = 0
+        }
+    }
+
+    fun reset() {
+        start = 0
+        end = 0
+    }
+}
+
 /** 同步 TCP 传输（所有调用必须在单线程/串行协程上下文执行）。 */
 class AdbSocket {
     private var socket: Socket? = null
     private var input: DataInputStream? = null
     private var output: OutputStream? = null
-    private val buffer = java.io.ByteArrayOutputStream()
+    private val buffer = PacketBuffer()
 
     val isOpen: Boolean get() = socket?.isConnected == true && socket?.isClosed == false
 
@@ -96,24 +165,18 @@ class AdbSocket {
 
     fun readPacket(): AdbPacket {
         while (true) {
-            val buffered = buffer.toByteArray()
-            if (buffered.size >= 24) {
-                val len = ByteBuffer.wrap(buffered, 12, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            if (buffer.size >= 24) {
+                val len = buffer.intAt(12)
                 if (len > AdbCommand.MAX_PAYLOAD) {
                     throw AdbException("数据包过大", AdbException.Kind.PROTOCOL)
                 }
-                if (buffered.size >= 24 + len) {
-                    val bb = ByteBuffer.wrap(buffered).order(ByteOrder.LITTLE_ENDIAN)
-                    val cmd = bb.int
-                    val a0 = bb.int
-                    val a1 = bb.int
-                    val dataLen = bb.int
-                    bb.int // checksum
-                    val magic = bb.int
-                    val payload = buffered.copyOfRange(24, 24 + dataLen)
-                    // 消费已读的字节
-                    buffer.reset()
-                    buffer.write(buffered, 24 + dataLen, buffered.size - 24 - dataLen)
+                if (buffer.size >= 24 + len) {
+                    val cmd = buffer.intAt(0)
+                    val a0 = buffer.intAt(4)
+                    val a1 = buffer.intAt(8)
+                    val magic = buffer.intAt(20)
+                    val payload = buffer.copyOfRange(24, 24 + len)
+                    buffer.consume(24 + len)
                     if (magic != (cmd xor 0xffff_ffff.toInt())) {
                         throw AdbException("收到损坏的数据包", AdbException.Kind.PROTOCOL)
                     }
@@ -128,7 +191,7 @@ class AdbSocket {
             } catch (e: IOException) {
                 throw AdbException("读取失败：${e.message}", AdbException.Kind.IO)
             }
-            if (n > 0) buffer.write(chunk, 0, n)
+            if (n > 0) buffer.append(chunk, 0, n)
             else if (n < 0) throw AdbException("连接已关闭", AdbException.Kind.CONNECTION)
         }
     }
@@ -144,11 +207,7 @@ class AdbSocket {
         for (b in packet.payload) checksum = (checksum + (b.toInt() and 0xff))
         header.putInt(checksum)
         header.putInt(packet.command xor 0xffff_ffff.toInt())
-        val all = header.array() + packet.payload
-        val existing = buffer.toByteArray()
-        buffer.reset()
-        buffer.write(all)
-        buffer.write(existing)
+        buffer.prepend(header.array() + packet.payload)
     }
 
     /** 读取指定 stream 的下一个包，忽略属于其他 stream 的包（缓存起来）。 */
