@@ -470,7 +470,7 @@ class AdbDevice {
                              progress: ((Float) -> Unit)? = null): String {
         val total = file.length()
         val stream = openSync()
-        try {
+        return try {
             val channel = SyncChannel(stream)
             val mode = 0x81a4 // 0644
             channel.send("SEND", "$remotePath,$mode".toByteArray(Charsets.UTF_8), mode)
