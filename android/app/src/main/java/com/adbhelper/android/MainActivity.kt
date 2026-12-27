@@ -1,7 +1,9 @@
 package com.adbhelper.android
 
+import android.app.Activity
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.animation.AnimatedVisibility
@@ -35,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,8 +59,8 @@ class MainActivity : ComponentActivity() {
         @Suppress("DEPRECATION")
         window.navigationBarColor = AndroidColor.TRANSPARENT
         WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
+            isAppearanceLightStatusBars = !AppColors.dark
+            isAppearanceLightNavigationBars = !AppColors.dark
         }
 
         // 崩溃捕获：任何未捕获异常写入文件，下次启动弹窗展示，便于反馈问题
@@ -84,6 +87,13 @@ private data class TabSpec(val label: String, val icon: ImageVector)
 
 @Composable
 private fun MainApp(vm: MainViewModel) {
+    val dark = isSystemInDarkTheme()
+    val view = LocalView.current
+    LaunchedEffect(dark) {
+        val controller = WindowCompat.getInsetsController((view.context as Activity).window, view)
+        controller.isAppearanceLightStatusBars = !dark
+        controller.isAppearanceLightNavigationBars = !dark
+    }
     var tab by rememberSaveable { mutableStateOf(0) }
     val tabs = remember {
         listOf(

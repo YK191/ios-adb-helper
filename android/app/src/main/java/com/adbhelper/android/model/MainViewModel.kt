@@ -431,6 +431,10 @@ class MainViewModel : ViewModel() {
             try {
                 OpResult.Ok(action(device))
             } catch (e: Exception) {
+                if (!device.isConnected) {
+                    _isConnected.value = false
+                    _status.value = "连接已断开"
+                }
                 OpResult.Err(e)
             }
         }

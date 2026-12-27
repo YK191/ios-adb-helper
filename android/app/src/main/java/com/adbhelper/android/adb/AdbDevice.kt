@@ -18,12 +18,16 @@ class AdbDevice {
     private val pendingPackets = mutableListOf<AdbPacket>()
     private val nextId = AtomicInteger(1)
     private var deviceInfoCache: Map<String, String> = emptyMap()
+    private var lastHost: String = ""
+    private var lastPort: Int = 0
 
     val isConnected: Boolean get() = socket.isOpen
 
     /** 连接并完成 RSA 握手。返回 banner。 */
     suspend fun connect(host: String, port: Int): String = withContext(Dispatchers.IO) {
         socket.connect(host, port)
+        lastHost = host
+        lastPort = port
         socket.sendPacket(AdbCommand.CNXN, AdbCommand.VERSION, AdbCommand.MAX_PAYLOAD, ("host::" + '\u0000').toByteArray())
 
         var packet = socket.readPacket()
@@ -62,6 +66,15 @@ class AdbDevice {
     /** 断开连接时直接丢弃录像通道，避免后续包污染。 */
     fun resetRecording() {
         recordingStream = null
+    }
+
+    /** 传输中断后按上次地址重连。 */
+    suspend fun reconnect(): String {
+        if (lastHost.isEmpty() || lastPort == 0) throw AdbException("无法重连：未记录设备地址", AdbException.Kind.CONNECTION)
+        resetRecording()
+        pendingPackets.clear()
+        deviceInfoCache = emptyMap()
+        return connect(lastHost, lastPort)
     }
 
     private fun banner(data: ByteArray): String {
@@ -430,6 +443,31 @@ class AdbDevice {
                          progress: ((Float) -> Unit)? = null): String = withContext(Dispatchers.IO) {
         requireConnected()
         val file = java.io.File(localPath)
+        var lastError: Exception? = null
+        // 大 APK 在 Wi-Fi 上传输时设备端可能重置 TCP（software caused connection abort），
+        // 断开后自动重连并从 0 重传一次；32KB 分块降低单次写入压力。
+        for (attempt in 0..1) {
+            try {
+                return@withContext pushFileOnce(file, remotePath, progress)
+            } catch (e: Exception) {
+                lastError = e
+                val recoverable = e is AdbException && e.kind in setOf(
+                    AdbException.Kind.IO, AdbException.Kind.CONNECTION, AdbException.Kind.TIMEOUT
+                )
+                if (attempt == 1 || !recoverable) throw AdbException("上传失败：${e.message}", AdbException.Kind.IO)
+                try {
+                    reconnect()
+                    try { shell("rm -f $remotePath", 10) } catch (_: Exception) {}
+                } catch (_: Exception) {
+                    throw AdbException("上传中断且重连失败：${e.message}", AdbException.Kind.CONNECTION)
+                }
+            }
+        }
+        throw lastError ?: AdbException("上传失败", AdbException.Kind.IO)
+    }
+
+    private fun pushFileOnce(file: java.io.File, remotePath: String,
+                             progress: ((Float) -> Unit)? = null): String {
         val total = file.length()
         val stream = openSync()
         try {
@@ -437,7 +475,7 @@ class AdbDevice {
             val mode = 0x81a4 // 0644
             channel.send("SEND", "$remotePath,$mode".toByteArray(Charsets.UTF_8), mode)
             file.inputStream().use { input ->
-                val buf = ByteArray(60 * 1024)
+                val buf = ByteArray(32 * 1024)
                 var sent = 0L
                 while (true) {
                     val n = input.read(buf)

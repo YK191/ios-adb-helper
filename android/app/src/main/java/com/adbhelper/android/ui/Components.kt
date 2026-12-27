@@ -27,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
@@ -63,15 +62,17 @@ import kotlin.math.max
  * 半透明白色渐变底 + 顶部镜面高光 + 底部内阴影 + 高光渐变描边 + 柔和投影。
  * 背景的彩色光斑会透过玻璃隐约可见。
  */
+@Composable
 fun Modifier.liquidGlass(
     cornerRadius: Dp = 22.dp,
-    alpha: Float = 0.56f,
-    tint: Color = Color.White,
+    alpha: Float = 0.72f,
+    tint: Color = AppColors.GlassTint,
     borderWidth: Dp = 1.dp,
     shadow: Dp = 10.dp,
     sheen: Boolean = true
 ): Modifier {
     val shape = RoundedCornerShape(cornerRadius)
+    val border = glassBorderBrush()
     return this
         .shadow(
             elevation = shadow,
@@ -84,7 +85,7 @@ fun Modifier.liquidGlass(
         .background(
             Brush.verticalGradient(
                 colors = listOf(
-                    tint.copy(alpha = (alpha + 0.16f).coerceAtMost(0.95f)),
+                    tint.copy(alpha = (alpha + 0.10f).coerceAtMost(0.96f)),
                     tint.copy(alpha = alpha)
                 )
             )
@@ -94,21 +95,23 @@ fun Modifier.liquidGlass(
                 val w = size.width
                 val h = size.height
                 val radius = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
-                // 顶部镜面高光
+                // 顶部镜面高光（收敛，避免把图标和文字洗白/发糊）
                 drawRoundRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color.White.copy(alpha = 0.55f), Color.Transparent),
+                        colors = listOf(
+                            Color.White.copy(alpha = if (AppColors.dark) 0.08f else 0.24f),
+                            Color.Transparent
+                        ),
                         center = Offset(w * 0.2f, 0f),
                         radius = max(w, h) * 0.95f
                     ),
                     size = size,
                     cornerRadius = radius
                 )
-                // 底部内阴影，增加厚度感
                 drawRoundRect(
                     brush = Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color(0xFF0B1B2B).copy(alpha = 0.04f)),
-                        startY = h * 0.55f,
+                        colors = listOf(Color.Transparent, Color(0xFF0B1B2B).copy(alpha = 0.05f)),
+                        startY = h * 0.6f,
                         endY = h
                     ),
                     size = size,
@@ -116,11 +119,10 @@ fun Modifier.liquidGlass(
                 )
             } else Modifier
         )
-        .border(borderWidth, GlassBorderBrush, shape)
+        .border(borderWidth, border, shape)
 }
 
-/** 全屏柔光画布：浅色底 + 薄荷/蓝/紫彩色光斑，给玻璃提供折射感。
- *  光斑数量与模糊半径刻意收敛：模拟器/低端机用软件渲染大半径 blur 会明显拖慢触摸响应。 */
+/** 全屏柔光画布：跟随系统明暗，径向渐变本身已足够柔和，不再叠加高半径 blur，画面更清晰。 */
 @Composable
 fun GlassBackground() {
     Box(
@@ -128,21 +130,25 @@ fun GlassBackground() {
             .fillMaxSize()
             .background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFFF8FAFD), Color(0xFFF0F5FA), Color(0xFFF5F2FB))
+                    if (AppColors.dark) {
+                        listOf(Color(0xFF0A121C), Color(0xFF0D1520), Color(0xFF101622))
+                    } else {
+                        listOf(Color(0xFFF8FAFD), Color(0xFFF0F5FA), Color(0xFFF5F2FB))
+                    }
                 )
             )
     ) {
         BlurBlob(
             Modifier.align(Alignment.TopStart).offset(x = (-90).dp, y = (-110).dp).size(320.dp),
-            AppColors.Mint.copy(alpha = 0.42f)
+            AppColors.Mint.copy(alpha = if (AppColors.dark) 0.16f else 0.28f)
         )
         BlurBlob(
             Modifier.align(Alignment.TopEnd).offset(x = 90.dp, y = (-60).dp).size(280.dp),
-            AppColors.Blue.copy(alpha = 0.32f)
+            AppColors.Blue.copy(alpha = if (AppColors.dark) 0.14f else 0.22f)
         )
         BlurBlob(
             Modifier.align(Alignment.BottomStart).offset(x = (-100).dp, y = 60.dp).size(300.dp),
-            AppColors.Purple.copy(alpha = 0.20f)
+            AppColors.Purple.copy(alpha = if (AppColors.dark) 0.10f else 0.14f)
         )
     }
 }
@@ -150,14 +156,12 @@ fun GlassBackground() {
 @Composable
 private fun BlurBlob(modifier: Modifier, color: Color) {
     Box(
-        modifier
-            .blur(42.dp)
-            .background(
-                Brush.radialGradient(
-                    listOf(color, color.copy(alpha = color.alpha * 0.45f), Color.Transparent)
-                ),
-                CircleShape
-            )
+        modifier.background(
+            Brush.radialGradient(
+                listOf(color, color.copy(alpha = color.alpha * 0.35f), Color.Transparent)
+            ),
+            CircleShape
+        )
     )
 }
 
@@ -172,7 +176,7 @@ fun AppCard(
     padding: Dp = 16.dp,
     spacing: Dp = 12.dp,
     radius: Dp = 22.dp,
-    alpha: Float = 0.56f,
+    alpha: Float = 0.72f,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(
@@ -448,9 +452,7 @@ fun InsetField(
             .background(AppColors.FieldFill)
             .border(
                 1.dp,
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.96f), Color(0xFF0B1B2B).copy(alpha = 0.05f))
-                ),
+                glassBorderBrush(),
                 shape
             )
             .padding(horizontal = 12.dp, vertical = 11.dp),
@@ -501,9 +503,7 @@ fun SearchField(
             .background(AppColors.FieldFill)
             .border(
                 1.dp,
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.96f), Color(0xFF0B1B2B).copy(alpha = 0.05f))
-                ),
+                glassBorderBrush(),
                 shape
             )
             .padding(horizontal = 12.dp, vertical = 10.dp),
@@ -550,15 +550,15 @@ fun SegmentedPicker(
             .fillMaxWidth()
             .height(36.dp)
             .clip(shape)
-            .background(Color.White.copy(alpha = 0.42f))
-            .border(1.dp, Color.White.copy(alpha = 0.85f), shape)
+            .background(AppColors.FieldFill)
+            .border(1.dp, Color.White.copy(alpha = if (AppColors.dark) 0.12f else 0.85f), shape)
             .padding(2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         options.forEachIndexed { index, label ->
             val selected = index == selectedIndex
             val bg by animateColorAsState(
-                targetValue = if (selected) Color.White else Color.Transparent,
+                targetValue = if (selected) AppColors.Surface else Color.Transparent,
                 label = "segBg"
             )
             val fg by animateColorAsState(
@@ -986,7 +986,11 @@ fun FullScreenSheet(
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        listOf(Color(0xFFF8FAFD), Color(0xFFF0F5FA), Color(0xFFF5F2FB))
+                        if (AppColors.dark) {
+                            listOf(Color(0xFF0A121C), Color(0xFF0D1520), Color(0xFF101622))
+                        } else {
+                            listOf(Color(0xFFF8FAFD), Color(0xFFF0F5FA), Color(0xFFF5F2FB))
+                        }
                     )
                 )
         ) {

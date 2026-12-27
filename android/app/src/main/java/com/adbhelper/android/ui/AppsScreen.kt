@@ -362,8 +362,16 @@ private fun installFromLocal(
         val result = vm.withDevice { device ->
             device.pushFile(localPath, remote)
             if (appType != null) {
-                val snap = com.adbhelper.android.apk.Placement.apply(device, pkg, appType)
-                val out = device.installApk(remote, installer = "com.xp.xpad")
+                val snap = try {
+                    com.adbhelper.android.apk.Placement.apply(device, pkg, appType)
+                } catch (e: Exception) {
+                    throw com.adbhelper.android.adb.AdbException("设置安装位置失败：${e.message}")
+                }
+                val out = try {
+                    device.installApk(remote, installer = "com.xp.xpad")
+                } catch (e: Exception) {
+                    throw com.adbhelper.android.adb.AdbException("执行安装失败：${e.message}")
+                }
                 com.adbhelper.android.apk.Placement.finish(device, snap, pkg, appType)
                 out
             } else {
