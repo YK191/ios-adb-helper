@@ -333,7 +333,12 @@ class AdbDevice {
             val header = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN)
             header.put(id.toByteArray(Charsets.US_ASCII))
             header.putInt(size ?: data.size)
-            socket.sendPacket(AdbCommand.WRTE, stream.localId, stream.remoteId, header.array() + data)
+            sendRaw(header.array() + data)
+        }
+
+        /** 发送已拼好的 sync 负载并等待传输层 OKAY。 */
+        fun sendRaw(payload: ByteArray) {
+            socket.sendPacket(AdbCommand.WRTE, stream.localId, stream.remoteId, payload)
             val reply = takePacket(stream)
             if (reply.command != AdbCommand.OKAY) {
                 throw AdbException(String(reply.payload, Charsets.UTF_8))
@@ -473,7 +478,13 @@ class AdbDevice {
         return try {
             val channel = SyncChannel(stream)
             val mode = 0x81a4 // 0644
-            channel.send("SEND", "$remotePath,$mode".toByteArray(Charsets.UTF_8), mode)
+            // sync SEND 头是 12 字节： "SEND" + mode + path_length，随后才是 path 字节
+            val pathBytes = "$remotePath,$mode".toByteArray(Charsets.UTF_8)
+            val sendHeader = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+            sendHeader.put("SEND".toByteArray(Charsets.US_ASCII))
+            sendHeader.putInt(mode)
+            sendHeader.putInt(pathBytes.size)
+            channel.sendRaw(sendHeader.array() + pathBytes)
             file.inputStream().use { input ->
                 val buf = ByteArray(32 * 1024)
                 var sent = 0L

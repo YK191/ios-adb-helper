@@ -360,7 +360,14 @@ private fun installFromLocal(
         vm.showToast("正在上传安装包…")
         val remote = "/data/local/tmp/adbhelper-app-${System.currentTimeMillis()}.apk"
         val result = vm.withDevice { device ->
-            device.pushFile(localPath, remote)
+            var lastStep = -1
+            device.pushFile(localPath, remote) { p ->
+                val step = (p * 10).toInt()
+                if (step != lastStep) {
+                    lastStep = step
+                    vm.showToast("正在上传安装包… ${(p * 100).toInt()}%")
+                }
+            }
             if (appType != null) {
                 val snap = try {
                     com.adbhelper.android.apk.Placement.apply(device, pkg, appType)
