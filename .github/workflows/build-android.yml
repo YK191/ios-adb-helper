@@ -36,8 +36,19 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          set -o pipefail
+          ./gradlew assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
           ls -lh app/build/outputs/apk/debug/
+
+      - name: Surface build errors
+        if: failure()
+        working-directory: android
+        run: |
+          if [ -f build.log ]; then
+            grep -E '^e: |^> Task .*FAILED|What went wrong|^> .*Exception|^Execution failed|^FAILURE:' build.log | head -40 | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
