@@ -1,19 +1,12 @@
-# ADB 助手（iOS + Android）
+# ADB 助手 for iOS
 
-在 iPhone / iPad / Android 手机上通过 Wi-Fi 调试 Android 设备的小工具：**纯原生 ADB 协议实现**（CNXN / AUTH / OPEN / WRTE + file sync），不依赖任何第三方库，也不需要电脑中转。两端 App 内置同一套 ADB 密钥，界面与交互一致。
+在 iPhone / iPad 上通过 Wi-Fi 调试 Android 设备的小工具：SwiftUI 界面 + **纯 Swift 实现的原生 ADB 协议**（CNXN / AUTH / OPEN / WRTE + file sync），不依赖任何第三方库，也不需要电脑中转。
 
-> 未越狱的 iOS 无法访问 USB，iOS 端只支持**网络 ADB（TCP 5555）**；Android 端同样走 TCP 直连，无需 root 或 Shizuku。
+> 未越狱的 iOS 无法访问 USB，所以本项目只支持**网络 ADB（TCP 5555）**。
 
 ## 下载
 
-| 平台 | 获取方式 |
-| --- | --- |
-| iOS（IPA） | [Releases 最新版](https://github.com/YK191/ios-adb-helper/releases/latest) → `ADBHelper.ipa`（AltStore/Sideloadly/San 内侧签安装） |
-| Android（APK） | 同一个 Release 页 → `ADBHelper-android.apk`（debug 签名，可直接 `adb install` 或点击安装） |
-
-## 功能（双端一致）
-
-| 模块 | 说明 |
+## 功能
 
 | 模块 | 说明 |
 | --- | --- |
@@ -25,13 +18,6 @@
 | 文件管理 | 浏览设备目录（含 `/data` 等系统路径）、上传、下载到「文件 App → 我的 iPhone → ADB 助手」、删除 |
 | 截图 | `exec-out screencap -p` 纯流式取图，**不在被控设备留下任何文件**，预览后可存相册 |
 | 录像 | `screenrecord`，可随时停止；**默认自动保存到相册**，失败时回退到「文件」App |
-
-## Android 端
-
-- 工程：`android/`（Kotlin + Jetpack Compose，minSdk 24）
-- ADB 方式：App 内自实现 ADB 协议（TCP 直连 + RSA 握手），与 iOS 同一套协议栈与密钥
-- 功能：连接（历史记录长按删除）、终端（快捷命令增删改）、应用管理（含**车载设备安装位置选择**）、文件管理（浏览/上传/下载/删除）、截图、重启
-- 构建由 GitHub Actions 自动完成：`android/**` 有改动即编译并出 debug 签名 APK，同时上传到最新 Release
 
 ## 界面预览
 
@@ -75,7 +61,7 @@ xcodebuild -project ADBHelper.xcodeproj -scheme ADBHelper \
 
 仓库自带 GitHub Actions（`.github/workflows/build.yml`）：推到 `main` 会自动编译并把 IPA 发到 Releases，tag 形如 `v1.1.7-b28`（版本号 + 构建号），完整保留历史版本，Release 说明里自动带上本次提交记录。
 
-## 使用前提（Android 端）
+## 使用前提
 
 1. 打开「开发者选项」→ 开启「USB 调试」。
 2. 让设备监听 5555 端口，二选一：
