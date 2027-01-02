@@ -239,7 +239,7 @@ struct ConnectionView: View {
                     }
                     .buttonStyle(SoftButtonStyle())
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("正在扫描 \(model.scanSubnet)")
+                        Text("正在扫描 \(model.scanSubnet) · 5050/5555")
                             .font(.caption.weight(.medium))
                         if let p = model.scanProgress {
                             Text("已探测 \(p.scanned)/\(p.total) · 发现 \(p.found) 台")
@@ -392,7 +392,7 @@ struct ConnectionView: View {
                     }
                     .padding(.vertical, 8)
                 } else {
-                    Text("未发现可连接设备。请确认设备已开启「无线 ADB」并监听 5555 端口，且与 iPhone 在同一 Wi-Fi。")
+                    Text("未发现可连接设备。请确认设备已开启「无线 ADB」并监听 5050 或 5555 端口，且与 iPhone 在同一 Wi-Fi。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

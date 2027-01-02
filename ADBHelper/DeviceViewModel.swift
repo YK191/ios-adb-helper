@@ -188,18 +188,20 @@ final class DeviceViewModel: ObservableObject {
     func startScan() {
         guard !isScanning else { return }
         scanLock.lock(); scanCancelled = false; scanLock.unlock()
-        let scanPort = UInt16(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 5555
-        guard let subnet = LanScanner.currentSubnet(port: scanPort) else {
+        guard let subnet = LanScanner.currentSubnet() else {
             notify("未获取到 Wi-Fi 局域网地址，请确认已连接 Wi-Fi")
             return
+        }
+        var ports = LanScanner.defaultPorts
+        if let custom = UInt16(port.trimmingCharacters(in: .whitespacesAndNewlines)), !ports.contains(custom) {
+            ports.append(custom)
         }
         scanSubnet = subnet.cidr
         scannedDevices = []
         scanProgress = LanScanner.Progress(scanned: 0, total: subnet.hosts.count, found: 0)
         hasScanned = true
         isScanning = true
-        _ = subnet.localIP
-        LanScanner.scan(port: scanPort, isCancelled: { [weak self] in
+        LanScanner.scan(ports: ports, isCancelled: { [weak self] in
             guard let self = self else { return true }
             self.scanLock.lock()
             let cancelled = self.scanCancelled

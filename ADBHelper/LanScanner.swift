@@ -21,6 +21,9 @@ enum LanScanner {
         let hosts: [String]
     }
 
+    /// 默认扫描的 ADB 端口（5555 标准端口 + 5050 车机常用端口）
+    static let defaultPorts: [UInt16] = [5555, 5050]
+
     /// 扫描结果统计
     struct Progress {
         let scanned: Int
@@ -30,7 +33,7 @@ enum LanScanner {
 
     /// 读取本机 Wi-Fi/以太网的 IPv4 与掩码，生成待扫描主机列表。
     /// 掩码比 /24 更宽（如 /16）时退化为本机所在的 /24，避免扫出几万台。
-    static func currentSubnet(port: UInt16 = 5555) -> Subnet? {
+    static func currentSubnet() -> Subnet? {
         var ifaddr: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
         defer { freeifaddrs(ifaddr) }
@@ -71,7 +74,6 @@ enum LanScanner {
             hosts.append(ipString(addr))
             addr += 1
         }
-        _ = port
         return Subnet(interfaceName: c.name,
                       localIP: ipString(c.ip),
                       cidr: "\(ipString(network))/\(effectivePrefix)",
@@ -85,12 +87,12 @@ enum LanScanner {
     ///   - isCancelled: 返回 true 时中止扫描
     ///   - onProgress: 主线程进度回调
     ///   - completion: 主线程完成回调
-    static func scan(port: UInt16 = 5555,
+    static func scan(ports: [UInt16] = defaultPorts,
                      concurrency: Int = 48,
                      isCancelled: @escaping () -> Bool,
                      onProgress: @escaping (Progress) -> Void,
                      completion: @escaping ([ScannedDevice]) -> Void) {
-        guard let subnet = currentSubnet(port: port) else {
+        guard let subnet = currentSubnet() else {
             DispatchQueue.main.async { completion([]) }
             return
         }
@@ -113,7 +115,7 @@ enum LanScanner {
             queue.async(group: work) {
                 defer { limiter.signal() }
                 if isCancelled() { return }
-                let device = probe(host: host, port: port)
+                let device = probe(host: host, ports: ports)
                 let done: Int
                 let currentFound: [ScannedDevice]
                 stateLock.lock()
@@ -135,7 +137,15 @@ enum LanScanner {
 
     // MARK: - Probe
 
-    /// 单 IP 探测：TCP 连通 + ADB CNXN 握手确认。
+    /// 单 IP 探测：依次尝试给定端口，命中即返回（含 ADB CNXN 确认）。
+    private static func probe(host: String, ports: [UInt16]) -> ScannedDevice? {
+        for port in ports {
+            if let device = probe(host: host, port: port) { return device }
+        }
+        return nil
+    }
+
+    /// 单端口探测：TCP 连通 + ADB CNXN 握手确认。
     private static func probe(host: String, port: UInt16) -> ScannedDevice? {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
@@ -155,11 +165,8 @@ enum LanScanner {
         }
         if connectResult != 0 {
             guard errno == EINPROGRESS || errno == EALREADY else { return nil }
-            var writeSet = fd_set()
-            FD_ZERO(&writeSet)
-            FD_SET(fd, &writeSet)
-            var tv = timeval(tv_sec: 0, tv_usec: 350_000)
-            guard select(fd + 1, nil, &writeSet, nil, &tv) > 0 else { return nil }
+            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            guard poll(&pfd, 1, 350) > 0, (pfd.revents & Int16(POLLOUT)) != 0 else { return nil }
             var soError: Int32 = 0
             var errLen = socklen_t(MemoryLayout<Int32>.size)
             getsockopt(fd, SOL_SOCKET, SO_ERROR, &soError, &errLen)
