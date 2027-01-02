@@ -81,6 +81,15 @@ final class DeviceViewModel: ObservableObject {
     @Published var history: [ConnectionRecord] = []
     @Published var quickCommands: [QuickCommand] = []
 
+    // 局域网扫描
+    @Published var scannedDevices: [ScannedDevice] = []
+    @Published var isScanning = false
+    @Published var scanProgress: LanScanner.Progress?
+    @Published var scanSubnet = ""
+    @Published var hasScanned = false
+    private let scanLock = NSLock()
+    private var scanCancelled = false
+
     private let defaults = UserDefaults.standard
 
     init() {
@@ -171,6 +180,55 @@ final class DeviceViewModel: ObservableObject {
                 }
             }
         }
+    }
+
+    // MARK: - 局域网扫描
+
+    /// 扫描当前 Wi-Fi 网段内可连接的 ADB 设备（默认使用端口输入框的端口）。
+    func startScan() {
+        guard !isScanning else { return }
+        scanLock.lock(); scanCancelled = false; scanLock.unlock()
+        let scanPort = UInt16(port.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 5555
+        guard let subnet = LanScanner.currentSubnet(port: scanPort) else {
+            notify("未获取到 Wi-Fi 局域网地址，请确认已连接 Wi-Fi")
+            return
+        }
+        scanSubnet = subnet.cidr
+        scannedDevices = []
+        scanProgress = LanScanner.Progress(scanned: 0, total: subnet.hosts.count, found: 0)
+        hasScanned = true
+        isScanning = true
+        _ = subnet.localIP
+        LanScanner.scan(port: scanPort, isCancelled: { [weak self] in
+            guard let self = self else { return true }
+            self.scanLock.lock()
+            let cancelled = self.scanCancelled
+            self.scanLock.unlock()
+            return cancelled
+        }, onProgress: { [weak self] progress in
+            self?.scanProgress = progress
+        }, completion: { [weak self] devices in
+            guard let self = self else { return }
+            self.isScanning = false
+            self.scannedDevices = devices.sorted { $0.host.compare($1.host, options: .numeric) == .orderedAscending }
+            if devices.isEmpty {
+                self.notify("未发现设备（\(subnet.cidr)），请确认设备已开启无线 ADB")
+            } else {
+                self.notify("发现 \(devices.count) 台可连接设备")
+            }
+        })
+    }
+
+    func stopScan() {
+        scanLock.lock(); scanCancelled = true; scanLock.unlock()
+        isScanning = false
+    }
+
+    func clearScan() {
+        stopScan()
+        scannedDevices = []
+        scanProgress = nil
+        hasScanned = false
     }
 
     func disconnect() {

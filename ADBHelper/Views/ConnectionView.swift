@@ -96,6 +96,10 @@ struct ConnectionView: View {
                 VStack(spacing: 16) {
                     connectionCard
 
+                    if model.hasScanned {
+                        scanCard
+                    }
+
                     if model.isConnected {
                         controlsCard
                         infoCard
@@ -225,6 +229,38 @@ struct ConnectionView: View {
                 .disabled(!model.isConnected)
             }
 
+            // 局域网扫描入口
+            HStack(spacing: 10) {
+                if model.isScanning {
+                    Button {
+                        model.stopScan()
+                    } label: {
+                        Label("停止扫描", systemImage: "stop.circle")
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("正在扫描 \(model.scanSubnet)")
+                            .font(.caption.weight(.medium))
+                        if let p = model.scanProgress {
+                            Text("已探测 \(p.scanned)/\(p.total) · 发现 \(p.found) 台")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    ProgressView()
+                        .tint(AppTheme.mint)
+                } else {
+                    Button {
+                        model.startScan()
+                    } label: {
+                        Label("扫描局域网设备", systemImage: "antenna.radiowaves.left.and.right")
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                    Spacer()
+                }
+            }
+
             if !model.banner.isEmpty {
                 Text(model.banner)
                     .font(.caption2.monospaced())
@@ -328,6 +364,76 @@ struct ConnectionView: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, 10)
         .background(Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private var scanCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                SectionHeader(title: "局域网设备", systemImage: "antenna.radiowaves.left.and.right", subtitle: "\(model.scanSubnet) · 点击直接连接")
+                Spacer(minLength: 4)
+                if !model.isScanning {
+                    Button {
+                        model.startScan()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.footnote.weight(.semibold))
+                    }
+                    .buttonStyle(SoftButtonStyle())
+                }
+            }
+
+            if model.scannedDevices.isEmpty {
+                if model.isScanning {
+                    HStack(spacing: 8) {
+                        ProgressView().tint(AppTheme.mint)
+                        Text("正在探测设备…")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 8)
+                } else {
+                    Text("未发现可连接设备。请确认设备已开启「无线 ADB」并监听 5555 端口，且与 iPhone 在同一 Wi-Fi。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(model.scannedDevices) { item in
+                        Button {
+                            model.connect(host: item.host, port: item.port)
+                        } label: {
+                            HStack(spacing: 10) {
+                                ZStack {
+                                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                        .fill(AppTheme.mint.opacity(0.14))
+                                    Image(systemName: "iphone")
+                                        .font(.footnote)
+                                        .foregroundStyle(AppTheme.mint)
+                                }
+                                .frame(width: 34, height: 34)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.model ?? "ADB 设备")
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(.primary)
+                                        .lineLimit(1)
+                                    Text("\(item.host):\(item.port)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.tertiary)
+                            }
+                            .padding(10)
+                            .background(Color(uiColor: .tertiarySystemBackground), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .appCard()
     }
 
     private var historyCard: some View {
