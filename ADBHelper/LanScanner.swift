@@ -158,6 +158,8 @@ enum LanScanner {
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = port.bigEndian
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_addr.s_addr = inet_addr(host)
+        guard addr.sin_addr.s_addr != INADDR_NONE else { return nil }
         let connectResult = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
                 connect(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
@@ -256,7 +258,7 @@ enum LanScanner {
             (UInt32(d[offset + 2]) << 16) | (UInt32(d[offset + 3]) << 24)
     }
     private static func ipString(_ ip: UInt32) -> String {
-        "\(ip & 0xff).\((ip >> 8) & 0xff).\((ip >> 16) & 0xff).\((ip >> 24) & 0xff)"
+        "\((ip >> 24) & 0xff).\((ip >> 16) & 0xff).\((ip >> 8) & 0xff).\(ip & 0xff)"
     }
     private static func prefixMask(_ prefix: Int) -> UInt32 {
         prefix >= 32 ? 0xffff_ffff : (0xffff_ffff << (32 - prefix))
