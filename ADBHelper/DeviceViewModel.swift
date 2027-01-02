@@ -86,6 +86,7 @@ final class DeviceViewModel: ObservableObject {
     @Published var isScanning = false
     @Published var scanProgress: LanScanner.Progress?
     @Published var scanSubnet = ""
+    @Published var localIP = ""
     @Published var hasScanned = false
     private let scanLock = NSLock()
     private var scanCancelled = false
@@ -197,6 +198,7 @@ final class DeviceViewModel: ObservableObject {
             ports.append(custom)
         }
         scanSubnet = subnet.cidr
+        localIP = subnet.localIP
         scannedDevices = []
         scanProgress = LanScanner.Progress(scanned: 0, total: subnet.hosts.count, found: 0)
         hasScanned = true

@@ -106,26 +106,29 @@ enum LanScanner {
         let work = DispatchGroup()
         let limiter = DispatchSemaphore(value: max(1, concurrency))
 
-        for host in hosts {
-            limiter.wait()
-            if isCancelled() {
-                limiter.signal()
-                break
-            }
-            queue.async(group: work) {
-                defer { limiter.signal() }
-                if isCancelled() { return }
-                let device = probe(host: host, ports: ports)
-                let done: Int
-                let currentFound: [ScannedDevice]
-                stateLock.lock()
-                scanned += 1
-                if let device = device { found.append(device) }
-                done = scanned
-                currentFound = found
-                stateLock.unlock()
-                DispatchQueue.main.async {
-                    onProgress(Progress(scanned: done, total: total, found: currentFound.count))
+        // 整个调度循环在后台执行：limiter.wait() 不能跑在主线程，否则 UI 会卡住
+        DispatchQueue.global(qos: .userInitiated).async(group: work) {
+            for host in hosts {
+                limiter.wait()
+                if isCancelled() {
+                    limiter.signal()
+                    break
+                }
+                queue.async(group: work) {
+                    defer { limiter.signal() }
+                    if isCancelled() { return }
+                    let device = probe(host: host, ports: ports)
+                    let done: Int
+                    let foundCount: Int
+                    stateLock.lock()
+                    scanned += 1
+                    if let device = device { found.append(device) }
+                    done = scanned
+                    foundCount = found.count
+                    stateLock.unlock()
+                    DispatchQueue.main.async {
+                        onProgress(Progress(scanned: done, total: total, found: foundCount))
+                    }
                 }
             }
         }
@@ -187,7 +190,7 @@ enum LanScanner {
         let bannerBytes = Array(banner.utf8)
         let checksum = bannerBytes.reduce(UInt32(0)) { $0 + UInt32($1) }
         var packet = Data()
-        packet.append(contentsOf: le32(0x4852534e)) // "CNXN"
+        packet.append(contentsOf: le32(AdbCommand.cnxn)) // "CNXN"
         packet.append(contentsOf: le32(0x01000000)) // version
         packet.append(contentsOf: le32(65536))      // max data
         packet.append(contentsOf: le32(checksum))
@@ -197,7 +200,7 @@ enum LanScanner {
 
         guard let header = readExact(fd, 24) else { return nil }
         let command = le32At(header, 0)
-        guard command ^ 0xffff_ffff == 0x4852534e || command ^ 0xffff_ffff == 0x48545541 else {
+        guard command ^ 0xffff_ffff == AdbCommand.cnxn || command ^ 0xffff_ffff == AdbCommand.auth else {
             return nil // 不是 ADB 服务（CNXN 或 AUTH）
         }
         let dataLen = Int(le32At(header, 20))

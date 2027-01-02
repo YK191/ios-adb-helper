@@ -392,7 +392,12 @@ struct ConnectionView: View {
                     }
                     .padding(.vertical, 8)
                 } else {
-                    Text("未发现可连接设备。请确认设备已开启「无线 ADB」并监听 5050 或 5555 端口，且与 iPhone 在同一 Wi-Fi。")
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("未发现可连接设备。已扫描 \(model.scanSubnet)（本机 \(model.localIP)）的 5050/5555 端口。")
+                        Text("请确认已允许「本地网络」权限，且设备已开启无线 ADB。")
+                    }
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
