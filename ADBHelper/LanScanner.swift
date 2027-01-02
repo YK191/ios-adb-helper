@@ -38,7 +38,7 @@ enum LanScanner {
         guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
         defer { freeifaddrs(ifaddr) }
 
-        var candidate: (name: String, ip: UInt32, mask: UInt32, prefix: Int)?
+        var candidates: [(name: String, ip: UInt32, mask: UInt32, prefix: Int)] = []
         var ptr = first
         while true {
             let ifa = ptr.pointee
@@ -50,17 +50,22 @@ enum LanScanner {
                 let mask = UInt32(bigEndian: m.sin_addr.s_addr)
                 let name = String(cString: ifa.ifa_name)
                 let ipText = ipString(ip)
-                // 排除回环、链路本地、蜂窝/虚拟地址
-                if ipText != "127.0.0.1" && !ipText.hasPrefix("169.254.")
-                    && mask != 0 && (name.hasPrefix("en") || name.hasPrefix("bridge")) {
+                // 排除回环、链路本地；掩码必须是连续的 1
+                if ipText != "127.0.0.1" && !ipText.hasPrefix("169.254.") && mask != 0 {
                     let prefix = String(mask, radix: 2).filter { $0 == "1" }.count
-                    candidate = (name, ip, mask, prefix)
-                    break
+                    let inverted = ~mask
+                    // 校验掩码连续性：~mask 必须是 2^n - 1
+                    if (inverted & (inverted + 1)) == 0 {
+                        candidates.append((name, ip, mask, prefix))
+                    }
                 }
             }
             guard let next = ifa.ifa_next else { break }
             ptr = next
         }
+        // 优先 Wi-Fi/以太网接口（en0/en1/bridge），其次任意合法网卡
+        let candidate = candidates.first { $0.name.hasPrefix("en") || $0.name.hasPrefix("bridge") }
+            ?? candidates.first
 
         guard let c = candidate else { return nil }
         // 掩码宽于 /24 时，按常见家庭/车机热点实际使用的 /24 扫描
@@ -181,34 +186,38 @@ enum LanScanner {
         // 恢复阻塞，设置读写超时
         flags = fcntl(fd, F_GETFL, 0)
         _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK)
-        var timeout = timeval(tv_sec: 1, tv_usec: 0)
+        var timeout = timeval(tv_sec: 0, tv_usec: 600_000)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
-        // 发送 ADB CNXN 包确认对端是 adbd
+        // ADB 24 字节包头（与 AdbProtocol.sendPacket 一致）：
+        // command, arg0, arg1, data_length, data_checksum, magic(command ^ 0xffffffff)
         let banner = "host:1.0.0:adbhelper"
         let bannerBytes = Array(banner.utf8)
-        let checksum = bannerBytes.reduce(UInt32(0)) { $0 + UInt32($1) }
+        let checksum = bannerBytes.reduce(UInt32(0)) { $0 &+ UInt32($1) }
         var packet = Data()
-        packet.append(contentsOf: le32(AdbCommand.cnxn)) // "CNXN"
-        packet.append(contentsOf: le32(0x01000000)) // version
-        packet.append(contentsOf: le32(65536))      // max data
-        packet.append(contentsOf: le32(checksum))
-        packet.append(contentsOf: le32(UInt32(bannerBytes.count)))
+        packet.append(contentsOf: le32(AdbCommand.cnxn)) // command = "CNXN"
+        packet.append(contentsOf: le32(0x01000000))      // arg0: version
+        packet.append(contentsOf: le32(65536))           // arg1: max data
+        packet.append(contentsOf: le32(UInt32(bannerBytes.count))) // data_length
+        packet.append(contentsOf: le32(checksum))        // data_checksum
+        packet.append(contentsOf: le32(AdbCommand.cnxn ^ 0xffff_ffff)) // magic
         packet.append(contentsOf: bannerBytes)
-        guard sendAll(fd, packet) else { return nil }
+        _ = sendAll(fd, packet)
 
-        guard let header = readExact(fd, 24) else { return nil }
-        let command = le32At(header, 0)
-        guard command ^ 0xffff_ffff == AdbCommand.cnxn || command ^ 0xffff_ffff == AdbCommand.auth else {
-            return nil // 不是 ADB 服务（CNXN 或 AUTH）
-        }
-        let dataLen = Int(le32At(header, 20))
-        let remoteBanner: String?
-        if dataLen > 0 && dataLen < 4096, let payload = readExact(fd, dataLen) {
-            remoteBanner = String(decoding: payload, as: UTF8.self)
-        } else {
-            remoteBanner = nil
+        // 与其他 ADB 扫描工具一致：TCP 已连通即视为候选设备；
+        // 握手只用于读取型号，失败也照样列出，避免漏设备。
+        var remoteBanner: String?
+        if let header = readExact(fd, 24) {
+            let command = le32At(header, 0)
+            let magic = le32At(header, 20)
+            if magic == (command ^ 0xffff_ffff),
+               command == AdbCommand.cnxn || command == AdbCommand.auth {
+                let dataLen = Int(le32At(header, 12))
+                if dataLen > 0 && dataLen < 4096, let payload = readExact(fd, dataLen) {
+                    remoteBanner = String(decoding: payload, as: UTF8.self)
+                }
+            }
         }
         return ScannedDevice(host: host,
                              port: port,
